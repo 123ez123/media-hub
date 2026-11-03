@@ -1,0 +1,18 @@
+{
+  "currency": "CNY",
+  "daily_budget_cny": 20,
+  "profiles": {
+    "writer": {
+      "input_per_1k": 0.002,
+      "output_per_1k": 0.008,
+      "default_call_cny": 0.05,
+      "verified": false
+    },
+    "reviewer": {
+      "input_per_1k": 0.01,
+      "output_per_1k": 0.03,
+      "default_call_cny": 0.08,
+      "verified": false
+    }
+  }
+}

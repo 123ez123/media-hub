@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>AIGC 动画频道</title>
+  <entry>
+    <title>Blender AI 绑定演示</title>
+    <link rel="alternate" href="https://www.youtube.com/watch?v=aaaaaaaaaaa"/>
+    <published>2026-11-01T08:00:00+00:00</published>
+    <summary>公开 feed fixture，演示角色绑定，不需要登录。</summary>
+  </entry>
+</feed>

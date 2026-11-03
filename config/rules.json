@@ -1,0 +1,98 @@
+[
+  {
+    "name": "选题打分",
+    "when": {
+      "source": "*",
+      "types": ["brief", "link", "article", "repo", "video", "trend"],
+      "min_score": 0
+    },
+    "action": "run_skill",
+    "skill": "topic_score",
+    "model_profile": "writer",
+    "group": "score",
+    "parallel": true,
+    "dedupe": true,
+    "max_attempts": 2,
+    "tell": "never"
+  },
+  {
+    "name": "撰写推文",
+    "when": {
+      "source": "*",
+      "types": ["scored_topic", "revision_needed"],
+      "min_score": 0.6
+    },
+    "action": "run_skill",
+    "skill": "x_post_writer",
+    "model_profile": "writer",
+    "group": "write",
+    "parallel": true,
+    "dedupe": true,
+    "max_attempts": 2,
+    "tell": "never"
+  },
+  {
+    "name": "封面提示词",
+    "when": {
+      "source": "*",
+      "types": ["draft"],
+      "min_score": 0
+    },
+    "action": "run_skill",
+    "skill": "cover_prompt",
+    "model_profile": "writer",
+    "group": "cover",
+    "parallel": true,
+    "dedupe": true,
+    "max_attempts": 2,
+    "tell": "never"
+  },
+  {
+    "name": "事实核查",
+    "when": {
+      "source": "*",
+      "types": ["draft"],
+      "min_score": 0
+    },
+    "action": "run_skill",
+    "skill": "fact_check",
+    "model_profile": "reviewer",
+    "group": "check",
+    "parallel": true,
+    "dedupe": true,
+    "max_attempts": 2,
+    "tell": "needed"
+  },
+  {
+    "name": "只读审查",
+    "when": {
+      "source": "*",
+      "types": ["facts_ok"],
+      "min_score": 0
+    },
+    "action": "run_skill",
+    "skill": "reviewer",
+    "model_profile": "reviewer",
+    "group": "review",
+    "parallel": true,
+    "dedupe": true,
+    "max_attempts": 2,
+    "tell": "needed"
+  },
+  {
+    "name": "等待今日选稿",
+    "when": {
+      "source": "*",
+      "types": ["ready_for_daily"],
+      "min_score": 0
+    },
+    "action": "hold_for_daily",
+    "skill": "",
+    "model_profile": "",
+    "group": "daily",
+    "parallel": true,
+    "dedupe": true,
+    "max_attempts": 1,
+    "tell": "always"
+  }
+]

@@ -1,0 +1,58 @@
+{
+  "entries": [
+    {
+      "id": "voice-colloquial",
+      "status": "decided",
+      "scope": "global",
+      "summary": "文案用口语，像真人说话。可以用哈哈、卧槽、真的、离谱这类语气词。禁止 AI 腔：首先、其次、值得注意的是、综上所述、总而言之、不难发现、在当今、随着人工智能的发展、毋庸置疑、让我们、本文将、一方面、另一方面。",
+      "match": [],
+      "applies_to": ["topic_score", "x_post_writer", "cover_prompt", "fact_check", "reviewer", "weekly_review"],
+      "created_at": "2026-11-03T09:00:00+08:00"
+    },
+    {
+      "id": "structure-hook",
+      "status": "decided",
+      "scope": "global",
+      "summary": "结构固定成三拍：一句热点钩子，接着作者的专业判断（带证据或成本数字），最后是一个具体的开放式问题或二选一问题。目标是涨粉和互动，不炫技。",
+      "match": [],
+      "applies_to": ["x_post_writer", "reviewer"],
+      "created_at": "2026-11-03T09:00:00+08:00"
+    },
+    {
+      "id": "numbers-need-source",
+      "status": "decided",
+      "scope": "global",
+      "summary": "凡是百分数、倍数、金额，必须带可点击的出处。没有出处就不要写这个数字。",
+      "match": [],
+      "applies_to": ["x_post_writer", "fact_check", "reviewer"],
+      "created_at": "2026-11-03T09:00:00+08:00"
+    },
+    {
+      "id": "cover-style",
+      "status": "decided",
+      "scope": "global",
+      "summary": "封面优先 16:9 横版，1:1 可以接受。画面是日式 3D 动画风格，真实光照和材质，上面压一行粗体中文大标题。本阶段只出提示词和占位合成图。",
+      "match": [],
+      "applies_to": ["cover_prompt"],
+      "created_at": "2026-11-03T09:00:00+08:00"
+    },
+    {
+      "id": "no-politics",
+      "status": "wont_do",
+      "scope": "topic",
+      "summary": "不碰政治内容。专业话题和娱乐、行业八卦可以写。",
+      "match": ["政治", "选举", "总统", "国会", "政党", "两会", "习近平", "拜登", "特朗普", "台独", "外交部", "大选", "议会", "候选人"],
+      "applies_to": ["topic_score", "x_post_writer", "reviewer"],
+      "created_at": "2026-11-03T09:00:00+08:00"
+    },
+    {
+      "id": "no-auto-post",
+      "status": "decided",
+      "scope": "global",
+      "summary": "系统绝不自动发帖、点赞、关注、回复或发私信。人选中后只生成 X 的 intent 链接，由人自己点出去发。",
+      "match": [],
+      "applies_to": ["x_post_writer", "reviewer", "topic_score"],
+      "created_at": "2026-11-03T09:00:00+08:00"
+    }
+  ]
+}

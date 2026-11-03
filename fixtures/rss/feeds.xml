@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>AIGC 制作速递</title>
+    <item>
+      <title>开源视频模型一周速递</title>
+      <link>https://example.com/rss/video-weekly</link>
+      <pubDate>Sun, 01 Nov 2026 08:00:00 GMT</pubDate>
+      <description>离线 fixture：本周值得动画组看的开源视频模型变化。</description>
+    </item>
+    <item>
+      <title>渲染农场又涨价了</title>
+      <link>https://example.com/rss/farm-price</link>
+      <pubDate>Mon, 02 Nov 2026 02:00:00 GMT</pubDate>
+      <description>离线 fixture：几家农场调整了 GPU 小时单价。</description>
+    </item>
+  </channel>
+</rss>

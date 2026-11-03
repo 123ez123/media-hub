@@ -1,0 +1,35 @@
+{
+  "timezone": "Asia/Shanghai",
+  "offline": true,
+  "daily_post_count": 4,
+  "budget_grant_cny": 20,
+  "font_path": "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+  "image_backend": "mock",
+  "cover_aspect": "16:9",
+  "sources": {
+    "inbox_drop": {
+      "path": "inbox_drop"
+    },
+    "rss": {
+      "fixtures": ["fixtures/rss/feeds.xml"],
+      "live_urls": []
+    },
+    "github": {
+      "fixtures": ["fixtures/github/search.json"],
+      "keywords": ["ComfyUI", "AI video", "Blender AI"],
+      "live_per_page": 10
+    },
+    "youtube": {
+      "fixtures": ["fixtures/youtube/channel.xml"],
+      "live_urls": []
+    },
+    "bilibili": {
+      "fixtures": ["fixtures/bilibili/channel.xml"],
+      "live_urls": []
+    },
+    "x_trends": {
+      "fixtures": ["fixtures/x_trends/trends.json"],
+      "implemented": false
+    }
+  }
+}

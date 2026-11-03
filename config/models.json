@@ -1,0 +1,20 @@
+{
+  "profiles": {
+    "writer": {
+      "mode": "openai",
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4.1-mini",
+      "api_key_env": "WRITER_API_KEY",
+      "fallback": "external_worker",
+      "temperature": 0.7
+    },
+    "reviewer": {
+      "mode": "openai",
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4.1",
+      "api_key_env": "REVIEWER_API_KEY",
+      "fallback": "external_worker",
+      "temperature": 0.2
+    }
+  }
+}

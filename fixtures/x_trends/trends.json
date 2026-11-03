@@ -1,0 +1,12 @@
+{
+  "todo": true,
+  "note": "X 热点源本轮只提供离线 fixture。不要调用时间线、搜索写入、发帖、点赞、关注、回复或私信接口。",
+  "items": [
+    {
+      "title": "AI 动画管线上热搜了",
+      "url": "https://x.com/example/status/1",
+      "summary": "离线 fixture。正式热点接口还没接。",
+      "published_at": "2026-11-02T10:00:00+08:00"
+    }
+  ]
+}

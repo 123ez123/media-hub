@@ -1,3 +1,162 @@
-# New repo
+# media-hub
 
-This repo was created by a Cursor cloud agent.
+自媒体自动化中台。给一位做 AIGC 3D 动画电影的后期负责人用：十年影视后期，达芬奇是看家本领，现在想把内容生产收成「事件进来，人只拍板」。
+
+每天可以有两份输入（AIGC 动态、AI 变现），X 上每天发 3 到 5 条。系统负责选题、写两版文案、写封面提示词、查数字出处、做只读审查。人选中以后，只得到一条 X 的 intent 链接，自己点出去发。
+
+系统不会自动发帖、点赞、关注、回复或发私信。没配模型密钥时，任务停在 `waiting_worker`，不会编一份假完成。
+
+## 架构
+
+```mermaid
+flowchart TD
+  inbox["inbox_drop 简报"] --> event["统一事件"]
+  rss["RSS / Atom"] --> event
+  gh["GitHub 公开搜索"] --> event
+  video["YouTube / B站公开 feed"] --> event
+  xsrc["X 热点 本轮只读 fixture"] --> event
+  event --> rules["config/rules.json"]
+  rules --> score["topic_score 选题"]
+  score --> writer["x_post_writer 两版文案"]
+  writer --> cover["cover_prompt 封面提示词"]
+  writer --> fact["fact_check 出处"]
+  fact --> review["reviewer 另一套模型"]
+  review -->|"阻断或重要，未满 3 轮"| writer
+  review -->|"满 3 轮"| human["creative_direction 卡片"]
+  review -->|"通过"| daily["take_select 今日待发"]
+  cover --> daily
+  daily --> decide["decide 拍板"]
+  decide --> intent["x.com/intent/post 链接"]
+  intent --> posts["posts 台账"]
+  posts --> csv["手动导入 CSV"]
+  csv --> weekly["weekly_review 周报"]
+  score -.-> jobs["jobs/pending 外部工人"]
+  writer -.-> jobs
+  jobs -.-> done["jobs/done 回写"]
+```
+
+台账是 SQLite，六张表：`events`、`tasks`、`cards`、`decisions`、`posts`、`costs`。成本用人民币，单价带 `verified`，默认未核实。
+
+人工卡片只有五类：花钱、改方向、删数据、对外发布、选稿。别的事情自己处理。建议级意见只记在风险提示里，不打回重写。
+
+## 安装
+
+需要 Python 3.11 或更高。Mac 上：
+
+```bash
+cd media-hub
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+python hub.py init
+pytest -q
+```
+
+封面要叠中文。仓库里的字体路径指向 Linux 的 Droid Sans Fallback。Mac 上如果这行不存在，程序会接着找苹方、黑体、冬青黑。也可以在 `config/settings.json` 里改 `font_path`，例如：
+
+```text
+/System/Library/Fonts/PingFang.ttc
+```
+
+单独合成一张占位封面：
+
+```bash
+python -m media_hub.image.composite --title "今晚少排一版" --out /tmp/cover.png --aspect 16:9
+```
+
+这是占位底图加标题，不是图像模型出的图。
+
+## 每天怎么用
+
+1. 把简报或链接清单丢进 `inbox_drop/`。Markdown 用二级标题拆条，第一行是标题，正文里放链接。`.txt` 可以一行一个链接。
+2. 跑一轮。没配密钥时，生成任务会停在等工人。
+
+```bash
+python hub.py daily
+python hub.py jobs
+```
+
+3. 外部工人写回 `jobs/done/<job_id>.json` 之后：
+
+```bash
+python hub.py complete-job <job_id>
+python hub.py daily --skip-ingest
+```
+
+4. 打开 `hub/inbox.html`（手机浏览器也能看），或看命令行里的卡片。选一版：
+
+```bash
+python hub.py cards
+python hub.py decide <card_id> 1A
+python hub.py decide <card_id> never2 --note "以后别写这类"
+python hub.py decide <card_id> finish
+```
+
+`1A` 是第 1 条的版本 A，`1B` 是版本 B，`skip1` 跳过，`never1` 是「以后不要这类」。选中后终端打印 intent 链接，形如 `https://x.com/intent/post?text=` 后面是整段文案的百分号编码。打开链接，在 X 里自己发。
+
+5. 互动数据自己从 X 导出成 CSV，再生成周报：
+
+```bash
+python hub.py import-metrics metrics.csv
+python hub.py weekly
+```
+
+CSV 表头：`post_id,likes,replies,reposts,impressions`。
+
+其他命令：`status`、`tasks`、`watch --interval 30`、`ingest --source inbox_drop`、`run-once`。
+
+`config/settings.json` 里 `daily_post_count` 只能是 3、4 或 5。`offline` 默认 `true`：RSS、GitHub、YouTube、B 站和 X 热点读 `fixtures/`，不会碰网络。准备接真源时把它改成 `false`，填上 `live_urls` 或 GitHub 关键词，再加 `--live`。
+
+## 接 Codex 当外部工人
+
+见 [AGENTS.md](AGENTS.md)。短版本：
+
+1. `config/models.json` 里 writer 和 reviewer 是两个 profile，审查用的模型必须和写稿不同。
+2. 没配 `WRITER_API_KEY` / `REVIEWER_API_KEY` 时，任务包写到 `jobs/pending/`。
+3. Codex 读包里的 `skill_markdown` 和 `input`，只把 JSON 写到 `jobs/done/<job_id>.json` 的 `output` 字段。
+4. 人再运行 `complete-job`。`watch` 和 `run-once` 也会顺手收走已经放进 `jobs/done/` 的回写。
+
+配了密钥则会走 OpenAI 兼容接口（`base_url` + `model` + `api_key_env`）。本仓库的测试把这个调用 mock 掉了，不会真的打到接口。
+
+## 飞书
+
+`.env` 里设置：
+
+```bash
+FEISHU_BOT_WEBHOOK=https://open.feishu.cn/open-apis/bot/v2/hook/...
+```
+
+有新卡片时推一条文本摘要，告诉你去看本地 `hub/inbox.html`，以及 `decide` 命令。没有回调按钮，飞书里点不了通过或拒绝。推送失败不影响台账。
+
+## 文案和封面规矩
+
+已经写进 `skills/x_post_writer/SKILL.md`、`skills/reviewer/SKILL.md`、`skills/cover_prompt/SKILL.md` 和 `config/decisions.json`：
+
+- 口语，可以有哈哈、卧槽、真的、离谱。禁止「首先、其次、值得注意的是、综上所述」这类 AI 腔。审查技能会拦截。
+- 结构是：一句热点钩子，一句带证据或成本的专业判断，一个具体问题。
+- 不碰政治。`decisions.json` 里这条是 `wont_do`，选题入口直接过滤。
+- 百分数、倍数、金额没有出处，事实核查标阻断。
+- 封面 16:9 优先，粗体中文标题，日式 3D、真实光照和材质。本轮只出提示词，再用 Pillow 在占位底上叠标题。
+- 要花钱的图像后端必须先过一张 `spend` 卡片。默认后端是 mock，不会外呼。
+
+改流程就改 `skills/<名字>/SKILL.md` 或 `config/rules.json`，不要先改引擎。禁词和数字正则都在技能文首。
+
+## 测试
+
+```bash
+pytest -q
+```
+
+测试不访问网络，也不调用真实模型。端到端用离线工人回写：简报去重、政治选题过滤、无密钥进入 `waiting_worker`、带「首先」的稿打满 3 轮、无出处百分比被阻断、今日待发和 `inbox.html`、intent 链接编码、「以后不要这类」写入 `wont_do` 并在下一轮过滤、预算超限出花钱卡片、导入 CSV 后出周报。
+
+## 已知限制
+
+- 未真实调用模型。密钥留空时只产生外部工人任务。
+- 未真实抓取线上源。默认 `offline: true`，读的是 fixture。`--live` 的代码在，测试里被 mock。
+- 飞书只有单向摘要，回调按钮没做。
+- 未生成真实封面图。只有提示词，和 Pillow 画的占位图。
+- X 热点源只有 TODO 和 fixture，没有接搜索或时间线。
+- 不自动发帖、点赞、关注、回复、私信。
+- 删数据和对外发布这两类卡片只是白名单里的预留，本轮业务流程不会主动真的删库或外发。
+- `pricing.json` 里的单价 `verified` 默认是 `false`，数字只供预算闸门使用，不是账单。
