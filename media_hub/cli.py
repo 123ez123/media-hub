@@ -75,6 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     longform_cmd.add_argument("ref", nargs="?", default="", help="事件 id 或原文链接")
     longform_cmd.add_argument("--suggest", action="store_true", help="列出本周 1 到 2 条长文候选")
     longform_cmd.add_argument("--approve", default="", choices=["", "大纲通过", "重写"], help="审完大纲后继续")
+    longform_cmd.add_argument("--title", nargs=2, metavar=("ID", "TITLE"), help="改一篇长文的标题，之后母稿标题不会盖掉它")
 
     redraft_cmd = sub.add_parser("redraft", help="把一张卡片再写一轮，并重画封面")
     redraft_cmd.add_argument("card_id")
@@ -265,8 +266,13 @@ def cmd_weekly(app: App, args) -> int:
 
 
 def cmd_longform(app: App, args) -> int:
-    from media_hub.longform import approve_outline, start_longform
+    from media_hub.longform import approve_outline, set_longform_title, start_longform
 
+    if args.title:
+        lf_id, title = args.title
+        result = set_longform_title(app, lf_id, title)
+        print(f"长文 {result['id']} 的标题已改为 {result['title']}。")
+        return 0
     if args.approve and not args.ref:
         raise HubError("审大纲需要长文 id")
     if args.suggest or not args.ref:

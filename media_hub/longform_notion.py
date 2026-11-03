@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -13,6 +14,7 @@ from media_hub.errors import HubError
 from media_hub.notion_sync import NOTION_VERSION, NotionClient, default_transport
 
 API_ROOT = "https://api.notion.com"
+CHILD_LIMIT = 100
 
 
 def longform_configured() -> bool:
@@ -98,7 +100,9 @@ def push_longform(app: App, lf_id: str, client: NotionClient | None = None) -> d
     record = get_longform(app, lf_id)
     props = _properties(app, record)
     uploads = _load_uploads(_upload_path(app, lf_id))
-    children = _children(app, record, client, uploads)
+    errors: list[str] = []
+    children = _children(app, record, client, uploads, errors)
+    children, overflow = _detach_overflow(children)
     _save_uploads(_upload_path(app, lf_id), uploads)
     existing = _find_page(client, lf_id)
     owned = _owned_path(app, lf_id)
@@ -108,7 +112,11 @@ def push_longform(app: App, lf_id: str, client: NotionClient | None = None) -> d
         _sync_children(client, page_id, children, owned)
     else:
         page_id = _create_page(client, props, children, owned)
+    if page_id and overflow:
+        _append_overflows(client, page_id, overflow)
     set_notion_page(app, lf_id, page_id)
+    if errors:
+        raise HubError("图片上传失败：" + "；".join(errors))
     return {"configured": True, "page_id": page_id, "created": existing is None}
 
 
@@ -141,8 +149,8 @@ def pull_longform(app: App, client: NotionClient | None = None) -> dict:
 
 
 def _create_page(client: NotionClient, properties: dict, children: list[dict], owned_path: Path) -> str:
-    first = children[:80]
-    rest = children[80:]
+    first = children[:CHILD_LIMIT]
+    rest = children[CHILD_LIMIT:]
     created = client._call(
         "POST",
         "/v1/pages",
@@ -169,8 +177,8 @@ def _sync_children(client: NotionClient, page_id: str, children: list[dict], own
         block_id = block.get("id")
         if block_id and block_id in owned:
             client._call("DELETE", f"/v1/blocks/{block_id}", None)
-    for start in range(0, len(children), 50):
-        client._call("PATCH", f"/v1/blocks/{page_id}/children", {"children": children[start : start + 50]})
+    for start in range(0, len(children), CHILD_LIMIT):
+        client._call("PATCH", f"/v1/blocks/{page_id}/children", {"children": children[start : start + CHILD_LIMIT]})
     refreshed = _list_children(client, page_id)
     _save_owned(owned_path, [block.get("id") for block in refreshed if block.get("id") and block.get("id") not in user_ids])
 
@@ -237,24 +245,41 @@ def _properties(app: App, record: dict) -> dict:
     return props
 
 
-def _children(app: App, record: dict, client: NotionClient, uploads: dict) -> list[dict]:
+def _children(app: App, record: dict, client: NotionClient, uploads: dict, errors: list[str] | None = None) -> list[dict]:
+    errors = errors if errors is not None else []
     folder = app.home / "hub" / "longform" / record["id"]
+    images = folder / "images"
+    pack = json.loads(record.get("pack_json") or "{}")
     blocks: list[dict] = []
-    cover = folder / "images" / "cover.png"
+    cover = images / "cover.png"
     if cover.exists():
-        blocks.append(_image_block(client, cover, uploads))
+        blocks.append(_image_block(client, cover, uploads, errors))
+        blocks.append(_caption("封面"))
     else:
-        prompt_path = folder / "images" / "cover-prompt.txt"
+        prompt_path = images / "cover-prompt.txt"
         if prompt_path.exists():
             blocks.extend(markdown_to_blocks("封面\n\n" + prompt_path.read_text(encoding="utf-8")))
     blocks.append(_toggle("大纲", markdown_to_blocks(record.get("outline") or "大纲还没写。")))
     if (record.get("master") or "").strip():
         blocks.append(_toggle("母稿", markdown_to_blocks(record.get("master") or "")))
-    images = folder / "images"
-    for name in ("flow.png", "table.png", "chart.png"):
+    flow = images / "flow.png"
+    if flow.exists():
+        blocks.append(
+            _toggle(
+                "流程",
+                [_image_block(client, flow, uploads, errors), _caption(_flow_caption(pack))],
+            )
+        )
+    data_chunks = []
+    source = _figure_source(pack)
+    for name in ("table.png", "chart.png"):
         path = images / name
-        if path.exists():
-            blocks.append(_image_block(client, path, uploads))
+        if not path.exists():
+            continue
+        data_chunks.append(_image_block(client, path, uploads, errors))
+        data_chunks.append(_caption(source))
+    if data_chunks:
+        blocks.append(_toggle("数据", data_chunks))
     rendered = json.loads(record.get("platforms_json") or "{}")
     labels = {
         "x_article": "X Articles",
@@ -267,14 +292,67 @@ def _children(app: App, record: dict, client: NotionClient, uploads: dict) -> li
         if key == "xiaohongshu":
             text = "\n\n".join(part for part in (body.get("caption"), body.get("hashtags")) if part)
             chunks = markdown_to_blocks(text or "还没写")
+            slides = body.get("slides") or []
             xhs_dir = images / "xhs"
             if xhs_dir.exists():
-                for image in sorted(xhs_dir.glob("*.png")):
-                    chunks.append(_image_block(client, image, uploads))
+                for index, image in enumerate(sorted(xhs_dir.glob("*.png"))):
+                    chunks.append(_image_block(client, image, uploads, errors))
+                    caption = slides[index] if index < len(slides) else image.stem
+                    chunks.append(_caption(str(caption)))
         else:
             chunks = markdown_to_blocks(body.get("markdown") or "还没写")
         blocks.append(_toggle(label, chunks))
+    for section, chunks in _extra_image_sections(folder, pack).items():
+        built = []
+        for path, caption in chunks:
+            if not path.exists():
+                continue
+            built.append(_image_block(client, path, uploads, errors))
+            built.append(_caption(caption))
+        if built:
+            blocks.append(_toggle(section, built))
     return blocks
+
+
+def _flow_caption(pack: dict) -> str:
+    steps = [str(step).strip() for step in (pack.get("steps") or []) if str(step).strip()]
+    if steps:
+        return "流程：" + " → ".join(steps)
+    return "流程"
+
+
+def _figure_source(pack: dict) -> str:
+    found = []
+    for item in pack.get("figures") or []:
+        if not isinstance(item, dict):
+            continue
+        origin = str(item.get("source") or item.get("source_url") or "").strip()
+        if origin and origin not in found:
+            found.append(origin)
+    return "来源：" + "；".join(found) if found else "来源：见原文"
+
+
+def _extra_image_sections(folder: Path, pack: dict) -> dict[str, list[tuple[Path, str]]]:
+    grouped: dict[str, list[tuple[Path, str]]] = {}
+    for item in pack.get("extra_images") or []:
+        if isinstance(item, str):
+            item = {"file": item}
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("file") or "").strip()
+        if not name:
+            continue
+        path = folder / "images" / name
+        if not path.exists():
+            path = folder / name
+        section = str(item.get("section") or "附图").strip() or "附图"
+        caption = str(item.get("caption") or "").strip() or path.stem
+        grouped.setdefault(section, []).append((path, caption))
+    return grouped
+
+
+def _caption(text: str) -> dict:
+    return _rich_block("paragraph", text or " ")
 
 
 def markdown_to_blocks(markdown: str) -> list[dict]:
@@ -294,6 +372,8 @@ def markdown_to_blocks(markdown: str) -> list[dict]:
             blocks.append(_rich_block("quote", line[2:].strip()))
         elif line.startswith("- ") or line.startswith("* "):
             blocks.append(_rich_block("bulleted_list_item", line[2:].strip()))
+        elif re.match(r"\d+[.、．]\s+", line):
+            blocks.append(_rich_block("numbered_list_item", re.sub(r"^\d+[.、．]\s+", "", line).strip()))
         else:
             blocks.append(_rich_block("paragraph", line.strip()))
     return blocks or _paragraphs("（空）")
@@ -308,7 +388,9 @@ def _rich_block(kind: str, text: str) -> dict:
 
 
 def _rich_text(text: str) -> list[dict]:
-    pattern = re.compile(r"\*\*(.+?)\*\*|\[([^\]]+)\]\((https?://[^)\s]+)\)")
+    pattern = re.compile(
+        r"\*\*(.+?)\*\*|\[([^\]]+)\]\((https?://[^)\s]+)\)|(https?://[^\s<>\]\)\"']+)"
+    )
     pieces = []
     cursor = 0
     for match in pattern.finditer(text or ""):
@@ -316,8 +398,10 @@ def _rich_text(text: str) -> list[dict]:
             pieces.extend(_plain_chunks(text[cursor : match.start()]))
         if match.group(1) is not None:
             pieces.extend(_plain_chunks(match.group(1), bold=True))
-        else:
+        elif match.group(2) is not None:
             pieces.extend(_plain_chunks(match.group(2), url=match.group(3)))
+        else:
+            pieces.extend(_plain_chunks(match.group(4), url=match.group(4)))
         cursor = match.end()
     if cursor < len(text or ""):
         pieces.extend(_plain_chunks((text or "")[cursor:]))
@@ -339,16 +423,30 @@ def _plain_chunks(text: str, bold: bool = False, url: str = "") -> list[dict]:
     return chunks
 
 
-def _image_block(client: NotionClient, path: Path, uploads: dict) -> dict:
-    file_id = uploads.get(path.name) or _try_upload(client, path)
-    if file_id:
-        uploads[path.name] = file_id
-        return {
-            "object": "block",
-            "type": "image",
-            "image": {"type": "file_upload", "file_upload": {"id": file_id}},
-        }
-    return _paragraphs(f"图片文件：{path}（代码绘制，未上传。不使用别人的图。）")[0]
+def content_hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _image_block(client: NotionClient, path: Path, uploads: dict, errors: list[str] | None = None) -> dict:
+    errors = errors if errors is not None else []
+    key = content_hash(path)
+    file_id = str(uploads.get(key) or "")
+    if not file_id:
+        try:
+            file_id = _try_upload(client, path)
+        except HubError as exc:
+            errors.append(f"{path.name}：{exc}")
+            file_id = ""
+        if not file_id:
+            if not any(path.name in item for item in errors):
+                errors.append(f"{path.name}：没有返回文件编号")
+            return _paragraphs(f"图片文件：{path}（上传失败。不使用别人的图。）")[0]
+        uploads[key] = file_id
+    return {
+        "object": "block",
+        "type": "image",
+        "image": {"type": "file_upload", "file_upload": {"id": file_id}},
+    }
 
 
 def _load_uploads(path: Path) -> dict:
@@ -369,40 +467,76 @@ def _save_uploads(path: Path, uploads: dict) -> None:
 
 
 def _try_upload(client: NotionClient, path: Path) -> str:
-    try:
-        created = client._call(
-            "POST",
-            "/v1/file_uploads",
-            {"mode": "single_part", "filename": path.name, "content_type": "image/png"},
-        )
-    except HubError:
-        return ""
+    created = client._call(
+        "POST",
+        "/v1/file_uploads",
+        {"mode": "single_part", "filename": path.name, "content_type": "image/png"},
+    )
     file_id = str(created.get("id") or "")
     if not file_id:
-        return ""
+        raise HubError(f"{path.name} 没有返回文件编号")
     payload = {
         "_multipart": True,
         "filename": path.name,
         "content_type": "image/png",
         "content_base64": base64.b64encode(path.read_bytes()).decode("ascii"),
     }
-    try:
-        client._call("POST", f"/v1/file_uploads/{file_id}/send", payload)
-    except HubError:
-        return ""
+    client._call("POST", f"/v1/file_uploads/{file_id}/send", payload)
     return file_id
 
 
 def _toggle(title: str, children: list[dict]) -> dict:
-    return {
+    body = children or _paragraphs("（空）")
+    block = {
         "object": "block",
         "type": "heading_2",
         "heading_2": {
             "rich_text": [{"type": "text", "text": {"content": title}}],
             "is_toggleable": True,
-            "children": children or _paragraphs("（空）"),
+            "children": body[:CHILD_LIMIT],
         },
     }
+    if len(body) > CHILD_LIMIT:
+        block["_overflow"] = body[CHILD_LIMIT:]
+    return block
+
+
+def _detach_overflow(blocks: list[dict]) -> tuple[list[dict], list[tuple[str, list[dict]]]]:
+    clean = []
+    pending = []
+    for block in blocks:
+        extra = block.pop("_overflow", None)
+        if extra:
+            title = block["heading_2"]["rich_text"][0]["text"]["content"]
+            pending.append((title, extra))
+        clean.append(block)
+    return clean, pending
+
+
+def _append_overflows(client: NotionClient, page_id: str, pending: list[tuple[str, list[dict]]]) -> None:
+    listed = _list_children(client, page_id)
+    for title, extra in pending:
+        block_id = ""
+        for block in listed:
+            if _heading_text(block) == title and block.get("id"):
+                block_id = block["id"]
+                break
+        if not block_id:
+            continue
+        for start in range(0, len(extra), CHILD_LIMIT):
+            client._call(
+                "PATCH",
+                f"/v1/blocks/{block_id}/children",
+                {"children": extra[start : start + CHILD_LIMIT]},
+            )
+
+
+def _heading_text(block: dict) -> str:
+    for kind in ("heading_1", "heading_2", "heading_3"):
+        rich = ((block.get(kind) or {}).get("rich_text")) or []
+        if rich:
+            return rich[0].get("plain_text") or ((rich[0].get("text") or {}).get("content") or "")
+    return ""
 
 
 def _paragraphs(text: str) -> list[dict]:

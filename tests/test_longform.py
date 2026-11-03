@@ -529,11 +529,20 @@ def test_labeled_figures_and_pixel_wrap(home: Path):
     _article(home, SOURCE, ARTICLE)
     _article(home, GITHUB, "仓库说明这份流程耗了 12 小时。")
     pack = collect_pack(App(home), url=SOURCE, title="绑定流程", summary="预算是 9。")
-    assert pack["figures"]
-    assert any(item["unit"] == "小时" and item["value"] == 12 for item in pack["figures"])
-    assert all("http" not in item["label"] and item["source"].startswith("http") for item in pack["figures"])
+    assert pack["figures"] == []
+    english = collect_pack(
+        App(home),
+        url="https://example.com/english-note",
+        title="Revenue grew after the long announcement",
+        summary="Revenue grew 12 percent after the announcement of the new pipeline today.",
+    )
+    assert english["figures"] == []
+    explicit = [{"label": "耗时", "value": 12, "unit": "小时", "source": SOURCE}]
     assert series_from_figures([]) == []
-    assert series_from_figures(pack["figures"])[0][0].endswith("（小时）")
+    assert series_from_figures(explicit)[0][0].endswith("（小时）")
+    from media_hub.explain_images import table_rows
+
+    assert table_rows(explicit)[0][2] == SOURCE
     sentence = "绑定先加一天，灯光队列跟着动，这句必须整句留下。"
     text = _mock_wechat("排期", _chinese_paragraphs("# 排期\n\n" + sentence + "\n\n另一句也要完整留下。"))
     assert sentence in text
@@ -587,6 +596,112 @@ def test_republish_keeps_user_blocks(home: Path, monkeypatch):
     assert all("user-block" not in path for path in removed)
     uploads = [item for item in fake.uploads if item.get("filename") == "flow.png"]
     assert len(uploads) <= 1
+
+
+def test_list_markers_dates_and_image_provenance(home: Path):
+    from media_hub.numbers import number_issues
+
+    listed = "4. 先看排期\n6. 再看灯光\n## 2. 成本\n引自 2024 年的说明，见 2024-11-03。"
+    assert number_issues(listed, "") == []
+    assert number_issues("这里写了 99。", "只写了 12 小时。") == ["99"]
+    from media_hub.longform import render_images
+
+    custom = home / "hub" / "longform" / "lf_keep" / "images"
+    custom.mkdir(parents=True)
+    (custom / "flow.png").write_bytes(b"custom-flow")
+    (custom / "chart.png").write_bytes(b"custom-chart")
+    (custom / "table.png").write_bytes(b"custom-table")
+    (custom / "cover-prompt.txt").write_text("工人改过的封面提示\n", encoding="utf-8")
+    render_images(
+        App(home),
+        "lf_keep",
+        {"steps": ["绑定", "灯光"], "figures": [{"label": "耗时", "value": 12, "unit": "小时", "source": SOURCE}]},
+        {"xiaohongshu": {"slides": ["绑定先动"]}},
+        "# 排期才是成本\n\n正文",
+    )
+    assert (custom / "flow.png").read_bytes() == b"custom-flow"
+    assert (custom / "chart.png").read_bytes() == b"custom-chart"
+    assert (custom / "table.png").read_bytes() == b"custom-table"
+    assert "工人改过" in (custom / "cover-prompt.txt").read_text(encoding="utf-8")
+    generated = home / "hub" / "longform" / "lf_draw" / "images"
+    render_images(
+        App(home),
+        "lf_draw",
+        {"steps": ["绑定", "灯光", "渲染"], "figures": [{"label": "耗时", "value": 12, "unit": "小时", "source": SOURCE}]},
+        {"xiaohongshu": {"slides": ["绑定先动"]}},
+        "# 排期才是成本\n\n正文",
+    )
+    assert (generated / "flow.png").stat().st_size > 100
+    assert (generated / "chart.png").read_bytes() != (generated / "table.png").read_bytes()
+    assert "排期才是成本" in (generated / "cover-prompt.txt").read_text(encoding="utf-8")
+
+
+def test_title_links_uploads_and_toggle_chunks(home: Path, monkeypatch):
+    from media_hub.errors import HubError
+    from media_hub.longform import _finish_master, set_longform_title
+    from media_hub.longform_notion import _detach_overflow, _toggle, content_hash, markdown_to_blocks
+
+    _article(home, SOURCE, ARTICLE)
+    code, out, err = run(home, "longform", SOURCE)
+    assert code == 0, err
+    lf_id = out.split()[1]
+    code, out, err = run(home, "longform", "--title", lf_id, "改成这个题")
+    assert code == 0, err
+    assert rows(home, "SELECT title FROM longforms")[0]["title"] == "改成这个题"
+    _finish_master(App(home), lf_id, "# 母稿标题\n\n" + ("绑定先看排期，不要改掉手工标题。" * 80))
+    assert rows(home, "SELECT title FROM longforms")[0]["title"] == "改成这个题"
+    other = home / "hub" / "longform" / "lf_heading"
+    code, out, err = run(home, "longform", "https://example.com/another-note")
+    assert code == 0, err
+    other_id = out.split()[1]
+    set_longform_title(App(home), other_id, "先放着")
+    lock = home / "hub" / "longform" / other_id / "title.lock"
+    lock.unlink()
+    _finish_master(App(home), other_id, "# 母稿标题\n\n" + ("这句没有新的数字，只是把标题换成母稿。" * 80))
+    assert rows(home, "SELECT title FROM longforms WHERE id = ?", (other_id,))[0]["title"] == "母稿标题"
+    blocks = markdown_to_blocks("1. 先看排期\n\n说明在 https://example.com/pipeline-note 这里。")
+    assert blocks[0]["type"] == "numbered_list_item"
+    linked = [part["text"] for part in blocks[1]["paragraph"]["rich_text"] if part["text"].get("link")]
+    assert linked[0]["link"]["url"] == "https://example.com/pipeline-note"
+    many = markdown_to_blocks("\n".join(f"{index}. 第{index}条" for index in range(1, 130)))
+    toggle = _toggle("母稿", many)
+    assert len(toggle["heading_2"]["children"]) <= 100
+    _clean, overflow = _detach_overflow([toggle])
+    assert overflow and len(overflow[0][1]) == len(many) - 100
+    image = home / "hub" / "longform" / lf_id / "images" / "growth.png"
+    image.parent.mkdir(parents=True, exist_ok=True)
+    image.write_bytes(b"png-a")
+    assert content_hash(image) != "growth.png"
+    first = content_hash(image)
+    image.write_bytes(b"png-c")
+    assert content_hash(image) != first
+
+
+def test_upload_failure_exits_nonzero(home: Path, monkeypatch):
+    from media_hub.errors import HubError
+    from media_hub.notion_sync import NotionClient
+
+    class _Boom(_LongformNotion):
+        def transport(self, method, path, body, token):
+            if path == "/v1/file_uploads":
+                raise HubError("Notion 返回 HTTP 500")
+            return super().transport(method, path, body, token)
+
+    _config(home, writer={"provider": "mock"})
+    _article(home, SOURCE, ARTICLE)
+    _article(home, GITHUB, "仓库说明这份流程耗了 12 小时。")
+    fake = _Boom()
+    client = NotionClient("secret-test", "db-lf", transport=fake.transport)
+    monkeypatch.setattr("media_hub.longform_notion.client_from_env", lambda: client)
+    monkeypatch.setenv("NOTION_TOKEN", "secret-test")
+    monkeypatch.setenv("NOTION_LONGFORM_DATABASE_ID", "db-lf")
+    code, out, err = run(home, "longform", SOURCE)
+    assert code == 0, err
+    lf_id = out.split()[1]
+    code, out, err = run(home, "longform", "--approve", "大纲通过", lf_id)
+    assert code == 2
+    assert "图片上传失败" in err
+    assert "secret-test" not in err
 
 
 def test_redraft_next_round_and_cover(home: Path):

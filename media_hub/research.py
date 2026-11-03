@@ -7,7 +7,6 @@ from urllib.parse import urlsplit
 
 from media_hub.articles import fetch_article
 from media_hub.context import App
-from media_hub.numbers import NUM_RE, mask_urls, quantity_at
 
 LINK_RE = re.compile(r"https?://[^\s<>\]\)\"']+")
 PREFERRED = ("github.com", "arxiv.org", "huggingface.co")
@@ -49,15 +48,9 @@ def collect_pack(app: App, *, url: str, title: str, summary: str = "") -> dict:
         },
         "related": related[:4],
         "claims": claims[:12],
-        "figures": (
-            _figures(main.get("text") or "", url)
-            + [
-                figure
-                for item in related
-                if item["status"] == "ok"
-                for figure in _figures(item["text"], item["url"])
-            ]
-        )[:6],
+        "figures": [],
+        "steps": [],
+        "extra_images": [],
     }
 
 
@@ -69,45 +62,6 @@ def source_blob(pack: dict) -> str:
             parts.append(item.get("text") or "")
             parts.extend(item.get("key_facts") or [])
     return "\n".join(str(part) for part in parts if part)
-
-
-def _figures(text: str, source: str) -> list[dict]:
-    found = []
-    masked = mask_urls(text)
-    for sentence in re.split(r"[。！？\n]", masked):
-        sentence = sentence.strip()
-        if not sentence:
-            continue
-        for match in NUM_RE.finditer(sentence):
-            label = _label_before(sentence, match.start())
-            if not label:
-                continue
-            qty = quantity_at(sentence, match)
-            found.append(
-                {
-                    "label": label,
-                    "value": qty.raw,
-                    "unit": qty.unit,
-                    "source": source,
-                    "claim": sentence[:160],
-                    "source_url": source,
-                }
-            )
-            if len(found) >= 6:
-                return found
-    return found
-
-
-def _label_before(sentence: str, index: int) -> str:
-    before = re.sub(r"\s+", "", sentence[:index])
-    before = before.strip("，,、：:；;（(）)")
-    if not before:
-        return ""
-    label = before[-12:]
-    label = label.strip("，,、：:；;（(）)")
-    if not label or label.lower().startswith("http"):
-        return ""
-    return label
 
 
 def _claims(text: str, url: str) -> list[dict]:

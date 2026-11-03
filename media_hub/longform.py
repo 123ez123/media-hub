@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -11,7 +12,15 @@ from media_hub.context import App
 from media_hub.db import insert_event, insert_task, list_events, session
 from media_hub.errors import HubError, InvalidOutput
 from media_hub.events import build_external_event
-from media_hub.explain_images import draw_bars, draw_flow, draw_table, draw_xhs_cards, series_from_figures, table_rows
+from media_hub.explain_images import (
+    draw_bars,
+    draw_flow,
+    draw_table,
+    draw_xhs_cards,
+    series_from_figures,
+    source_line,
+    table_rows,
+)
 from media_hub.jobs import write_pending
 from media_hub.numbers import number_issues
 from media_hub.providers import provider_for
@@ -103,9 +112,12 @@ def continue_longform(app: App, lf_id: str) -> dict:
         _update_status(app, lf_id, "写作中")
         return {"id": lf_id, "status": "写作中"}
     if provider == "deepseek":
-        master = _deepseek_text(app, "longform_master", record, pack)
-    else:
-        master = _mock_master(record["title"], pack)
+        payload = _deepseek_json(app, "longform_master", record, pack, record.get("outline") or "")
+        master = str(payload.get("master") or payload.get("text") or "").strip()
+        if not master:
+            raise InvalidOutput("母稿是空的")
+        return _finish_master(app, lf_id, master, assets=payload)
+    master = _mock_master(record["title"], pack)
     return _finish_master(app, lf_id, master)
 
 
@@ -158,9 +170,21 @@ def apply_worker_output(conn, app: App, task: dict, output: dict) -> None:
         if not master:
             raise InvalidOutput("母稿是空的")
         # 平台稿放到事务外面做，避免套着另一条数据库连接。
+        row = conn.execute("SELECT pack_json, title FROM longforms WHERE id = ?", (lf_id,)).fetchone()
+        pack = json.loads(row["pack_json"] or "{}") if row else {}
+        _apply_writer_assets(pack, output)
+        title = (row["title"] if row else "") or ""
+        if not _title_locked(app, lf_id):
+            heading = master_title(master)
+            if heading:
+                title = heading
         conn.execute(
-            "UPDATE longforms SET master = ?, status = ?, updated_at = ? WHERE id = ?",
-            (master, "写作中", app.now(), lf_id),
+            """
+            UPDATE longforms
+            SET master = ?, pack_json = ?, title = ?, status = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (master, json.dumps(pack, ensure_ascii=False), title, "写作中", app.now(), lf_id),
         )
         (_folder(app, lf_id) / "master.md").write_text(master + "\n", encoding="utf-8")
         return
@@ -192,14 +216,25 @@ def finalize_after_platform(app: App, lf_id: str) -> dict | None:
     return finalize_longform(app, lf_id)
 
 
-def _finish_master(app: App, lf_id: str, master: str) -> dict:
+def _finish_master(app: App, lf_id: str, master: str, assets: dict | None = None) -> dict:
     folder = _folder(app, lf_id)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "master.md").write_text(master + "\n", encoding="utf-8")
+    record = _get(app, lf_id)
+    pack = json.loads(record["pack_json"] or "{}")
+    if assets:
+        _apply_writer_assets(pack, assets)
+    elif provider_for(app, "writer") == "mock":
+        _apply_writer_assets(pack, _mock_writer_assets(pack))
+    title = record["title"]
+    if not _title_locked(app, lf_id):
+        heading = master_title(master)
+        if heading:
+            title = heading
     with session(app) as conn:
         conn.execute(
-            "UPDATE longforms SET master = ?, updated_at = ? WHERE id = ?",
-            (master, app.now(), lf_id),
+            "UPDATE longforms SET master = ?, pack_json = ?, title = ?, updated_at = ? WHERE id = ?",
+            (master, json.dumps(pack, ensure_ascii=False), title, app.now(), lf_id),
         )
     return _adapt_platforms(app, lf_id, master)
 
@@ -316,40 +351,79 @@ def _platforms_ready(record: dict) -> bool:
 def render_images(app: App, lf_id: str, pack: dict, rendered: dict, master: str) -> dict:
     folder = _folder(app, lf_id) / "images"
     folder.mkdir(parents=True, exist_ok=True)
-    draw_flow(folder / "flow.png", ["选题", "原文", "母稿", "分发"])
-    figures = pack.get("figures") or []
-    rows = table_rows(figures)
+    provenance = _load_provenance(folder / "provenance.json")
+    steps = [str(step).strip() for step in (pack.get("steps") or []) if str(step).strip()]
+    figures = clean_figures(pack.get("figures"))
+    origin = source_line(figures)
+    flow_path = folder / "flow.png"
+    if steps and _allow_hub_write(flow_path, provenance, "flow.png"):
+        draw_flow(flow_path, steps, source=origin)
+        _mark_written(provenance, "flow.png", flow_path)
+    else:
+        _keep_existing(provenance, "flow.png", flow_path)
     table_path = folder / "table.png"
-    if rows:
-        draw_table(table_path, rows)
-    elif table_path.exists():
-        table_path.unlink()
-    pairs = series_from_figures(figures)
     chart_path = folder / "chart.png"
-    chart = draw_bars(chart_path, pairs) if pairs else None
-    if chart is None and chart_path.exists():
-        chart_path.unlink()
+    if figures:
+        if _allow_hub_write(table_path, provenance, "table.png"):
+            draw_table(table_path, table_rows(figures), source=origin)
+            _mark_written(provenance, "table.png", table_path)
+        else:
+            _keep_existing(provenance, "table.png", table_path)
+        pairs = series_from_figures(figures)
+        if pairs and _allow_hub_write(chart_path, provenance, "chart.png"):
+            draw_bars(chart_path, pairs, source=origin)
+            _mark_written(provenance, "chart.png", chart_path)
+        else:
+            _keep_existing(provenance, "chart.png", chart_path)
+    else:
+        _keep_existing(provenance, "table.png", table_path)
+        _keep_existing(provenance, "chart.png", chart_path)
     slides = (rendered.get("xiaohongshu") or {}).get("slides") or []
-    cards = draw_xhs_cards(folder / "xhs", slides)
+
+    def allow_card(path: Path) -> bool:
+        return _allow_hub_write(path, provenance, f"xhs/{path.name}")
+
+    fresh_cards: list[Path] = []
+    cards = draw_xhs_cards(folder / "xhs", slides, allow=allow_card, written=fresh_cards)
+    for path in cards:
+        key = f"xhs/{path.name}"
+        if path in fresh_cards:
+            _mark_written(provenance, key, path)
+        else:
+            _keep_existing(provenance, key, path)
     angle = article_angle(master)
     prompt = (
         "16:9，日式 3D 动画电影静帧，真实光照和材质，画面上方留白给粗体中文标题，不要画面内小字。"
         f"标题意思：{angle}"
     )
-    (folder / "cover-prompt.txt").write_text(prompt + "\n", encoding="utf-8")
+    prompt_path = folder / "cover-prompt.txt"
+    if _allow_hub_write(prompt_path, provenance, "cover-prompt.txt"):
+        prompt_path.write_text(prompt + "\n", encoding="utf-8")
+        _mark_written(provenance, "cover-prompt.txt", prompt_path)
+    else:
+        _keep_existing(provenance, "cover-prompt.txt", prompt_path)
+        if prompt_path.exists():
+            prompt = prompt_path.read_text(encoding="utf-8").strip()
     provider = ((app.settings().get("longform") or {}).get("image_provider")) or "none"
     uploaded = None
-    if provider == "runninghub":
+    cover_path = folder / "cover.png"
+    if provider == "runninghub" and _allow_hub_write(cover_path, provenance, "cover.png"):
         from media_hub.image.runninghub import RunningHubProvider
 
         try:
-            uploaded = RunningHubProvider().generate(prompt, folder / "cover.png")
+            uploaded = RunningHubProvider().generate(prompt, cover_path)
+            if cover_path.exists():
+                _mark_written(provenance, "cover.png", cover_path)
         except HubError as exc:
             (folder / "cover-error.txt").write_text(str(exc) + "\n", encoding="utf-8")
             uploaded = None
+    else:
+        _keep_existing(provenance, "cover.png", cover_path)
+    _save_provenance(folder / "provenance.json", provenance)
     return {
-        "flow": str(folder / "flow.png"),
-        "chart": str(chart) if chart else "",
+        "flow": str(flow_path) if flow_path.exists() else "",
+        "chart": str(chart_path) if chart_path.exists() else "",
+        "table": str(table_path) if table_path.exists() else "",
         "xhs": [str(path) for path in cards],
         "prompt": prompt,
         "runninghub": bool(uploaded),
@@ -401,6 +475,140 @@ def review_longform(app: App, master: str, rendered: dict, pack: dict) -> dict:
         "reviewer": reviewer,
         "model_called": model_called,
     }
+
+
+def clean_figures(items) -> list[dict]:
+    found = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or "").strip()
+        origin = str(item.get("source") or item.get("source_url") or "").strip()
+        if not label or item.get("value") is None or not origin:
+            continue
+        try:
+            value = float(item["value"])
+        except (TypeError, ValueError):
+            continue
+        found.append(
+            {
+                "label": label,
+                "value": value,
+                "unit": str(item.get("unit") or "").strip(),
+                "source": origin,
+            }
+        )
+    return found
+
+
+def master_title(master: str) -> str:
+    for line in (master or "").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("# "):
+            return stripped[2:].strip()[:80]
+    return ""
+
+
+def set_longform_title(app: App, lf_id: str, title: str) -> dict:
+    cleaned = (title or "").strip()
+    if not cleaned:
+        raise HubError("标题是空的")
+    _get(app, lf_id)
+    folder = _folder(app, lf_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "title.lock").write_text(cleaned + "\n", encoding="utf-8")
+    with session(app) as conn:
+        conn.execute(
+            "UPDATE longforms SET title = ?, updated_at = ? WHERE id = ?",
+            (cleaned, app.now(), lf_id),
+        )
+    _push_notion(app, lf_id)
+    return {"id": lf_id, "title": cleaned}
+
+
+def _title_locked(app: App, lf_id: str) -> bool:
+    return (_folder(app, lf_id) / "title.lock").exists()
+
+
+def _apply_writer_assets(pack: dict, output: dict) -> None:
+    figures = clean_figures(output.get("figures"))
+    if figures:
+        pack["figures"] = figures
+    steps = [str(step).strip() for step in (output.get("steps") or []) if str(step).strip()]
+    if steps:
+        pack["steps"] = steps
+    images = output.get("extra_images") or output.get("images") or []
+    cleaned = []
+    for item in images:
+        if isinstance(item, str) and item.strip():
+            cleaned.append({"file": item.strip(), "caption": "", "section": "附图"})
+        elif isinstance(item, dict) and str(item.get("file") or "").strip():
+            cleaned.append(
+                {
+                    "file": str(item["file"]).strip(),
+                    "caption": str(item.get("caption") or "").strip(),
+                    "section": str(item.get("section") or "附图").strip() or "附图",
+                }
+            )
+    if cleaned:
+        pack["extra_images"] = cleaned
+
+
+def _mock_writer_assets(pack: dict) -> dict:
+    """mock 写手给的步骤和标注，不用原文数字前 12 个字当标签。"""
+    url = (pack.get("main") or {}).get("url") or ""
+    text = (pack.get("main") or {}).get("text") or ""
+    steps = []
+    for fact in (pack.get("main") or {}).get("key_facts") or []:
+        clause = re.split(r"[，。！？]", re.sub(r"\d+(?:\.\d+)?", "", str(fact)))[0].strip()
+        if clause and clause not in steps:
+            steps.append(clause[:18])
+        if len(steps) >= 4:
+            break
+    figures = []
+    matched = re.search(r"(\d+(?:\.\d+)?)\s*小时", text)
+    if matched and url:
+        figures.append({"label": "耗时", "value": float(matched.group(1)), "unit": "小时", "source": url})
+    return {"steps": steps, "figures": figures}
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _load_provenance(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_provenance(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _allow_hub_write(path: Path, provenance: dict, name: str) -> bool:
+    """已有文件如果不是我们上次写的，就留着。"""
+    if not path.exists():
+        return True
+    info = provenance.get(name) or {}
+    if info.get("origin") != "hub":
+        return False
+    return info.get("sha256") == _file_sha256(path)
+
+
+def _mark_written(provenance: dict, name: str, path: Path) -> None:
+    if path.exists():
+        provenance[name] = {"origin": "hub", "sha256": _file_sha256(path)}
+
+
+def _keep_existing(provenance: dict, name: str, path: Path) -> None:
+    if path.exists() and name not in provenance:
+        provenance[name] = {"origin": "worker", "sha256": _file_sha256(path)}
 
 
 def _mock_outline(title: str, pack: dict) -> str:

@@ -171,7 +171,7 @@ CSV 表头：`post_id,likes,replies,reposts,impressions`。
 
 AIHOT 是卡兹克的 AI 热点站，匿名只读，不要 Key。字段以 [llms.txt](https://aihot.news/llms.txt) 和 [OpenAPI 2.0.0](https://aihot.news/openapi-v1.json) 为准。
 
-每天一轮，不是轮询：`GET /api/v1/hot-topics`（热点榜 Top 10，`rank` 越靠前越该加分）和 `GET /api/v1/items?mode=selected&window=24h`（最近精选）。请求带 `User-Agent: media-hub/0.4.1`、`Accept-Encoding: gzip`，并保存 ETag，下次带 `If-None-Match`。429 和 5xx 按 `Retry-After` 退避。两个接口都失败时才退回 `https://aihot.news/feed.xml`。不抓全文，也不把 `links.story` 当成接口去请求。
+每天一轮，不是轮询：`GET /api/v1/hot-topics`（热点榜 Top 10，`rank` 越靠前越该加分）和 `GET /api/v1/items?mode=selected&window=24h`（最近精选）。请求带 `User-Agent: media-hub/0.4.2`、`Accept-Encoding: gzip`，并保存 ETag，下次带 `If-None-Match`。429 和 5xx 按 `Retry-After` 退避。两个接口都失败时才退回 `https://aihot.news/feed.xml`。不抓全文，也不把 `links.story` 当成接口去请求。
 
 事件里只留标题、摘要、链接。`payload.attribution` 是「来源：AIHOT」，`url` 和 `payload.original_url` 是第三方原文。写帖必须带上这个原文链接，事实核查对不上就阻断。
 
@@ -270,6 +270,7 @@ python hub.py longform --suggest
 python hub.py longform https://example.com/original-article
 python hub.py longform --approve 大纲通过 lf_替换成上一步打印的id
 python hub.py longform --approve 重写 lf_替换成上一步打印的id
+python hub.py longform --title lf_替换成id 改成这个标题
 python hub.py notion-push
 python hub.py notion-pull
 python hub.py redraft 卡片id

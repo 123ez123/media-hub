@@ -5,7 +5,7 @@ execution: model
 limits:
   chars_min: 2000
   chars_max: 4000
-output_hint: "只输出 JSON：{\"master\": \"2000 到 4000 字的母稿\"}"
+output_hint: "只输出 JSON：{\"master\": \"2000 到 4000 字\", \"steps\": [\"流程步骤\"], \"figures\": [{\"label\": \"\", \"value\": 0, \"unit\": \"\", \"source\": \"https://...\"}], \"images\": [\"growth.png\"]}"
 ---
 
 # 写长文母稿

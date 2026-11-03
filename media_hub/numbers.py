@@ -80,6 +80,8 @@ def number_issues(text: str, corpus: str) -> list[str]:
     bad: list[str] = []
     for match in NUM_RE.finditer(masked):
         token = match.group(0)
+        if ignorable_number(masked, match):
+            continue
         if token in allowed:
             continue
         qty = quantity_at(masked, match)
@@ -91,6 +93,42 @@ def number_issues(text: str, corpus: str) -> list[str]:
             continue
         bad.append(qty.display)
     return bad
+
+
+def ignorable_number(text: str, match: re.Match) -> bool:
+    """列表序号、标题编号、引用里的日期和年份，不当成需要出处的数字。"""
+    token = match.group(0)
+    line_start = text.rfind("\n", 0, match.start()) + 1
+    line_end = text.find("\n", match.end())
+    if line_end < 0:
+        line_end = len(text)
+    prefix = text[line_start : match.start()]
+    suffix = text[match.end() : line_end]
+    if re.fullmatch(r"[ \t]*", prefix) and re.match(r"[.、．)]([ \t]|$)", suffix):
+        return True
+    if re.fullmatch(r"[ \t]*#{1,6}[ \t]+", prefix) and re.match(r"([.、．)]|[ \t]|$)", suffix):
+        return True
+    if _part_of_date(text, match):
+        return True
+    if len(token) == 4 and re.fullmatch(r"(19|20)\d{2}", token) and not re.match(
+        r"\s*(亿|万|千|倍|%|％)", text[match.end() : match.end() + 4]
+    ):
+        ctx = text[max(0, match.start() - 24) : match.end() + 6]
+        if re.search(r"原文|出处|引自|参见|来源|cited|citation", ctx) or re.match(
+            r"\s*[)）年]", text[match.end() : match.end() + 2]
+        ):
+            return True
+    return False
+
+
+def _part_of_date(text: str, match: re.Match) -> bool:
+    start = max(0, match.start() - 12)
+    window = text[start : match.end() + 12]
+    return bool(
+        re.search(r"(19|20)\d{2}[-/.年]\d{1,2}", window)
+        or re.search(r"\d{1,2}月\d{0,2}", window)
+        or re.search(r"\d{4}年", window)
+    )
 
 
 def quantities(text: str) -> list[Quantity]:
