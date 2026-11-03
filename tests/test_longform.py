@@ -650,7 +650,6 @@ def test_title_links_uploads_and_toggle_chunks(home: Path, monkeypatch):
     assert rows(home, "SELECT title FROM longforms")[0]["title"] == "改成这个题"
     _finish_master(App(home), lf_id, "# 母稿标题\n\n" + ("绑定先看排期，不要改掉手工标题。" * 80))
     assert rows(home, "SELECT title FROM longforms")[0]["title"] == "改成这个题"
-    other = home / "hub" / "longform" / "lf_heading"
     code, out, err = run(home, "longform", "https://example.com/another-note")
     assert code == 0, err
     other_id = out.split()[1]
