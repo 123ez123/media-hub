@@ -49,7 +49,14 @@ def _number_sourced(number: str, text: str, index: int, claims: list[dict]) -> b
     return bool(re.search(r"https?://", sentence))
 
 
-def apply_local_checks(skill: dict, *, text: str, claims: list[dict] | None = None) -> list[dict]:
+def apply_local_checks(
+    skill: dict,
+    *,
+    text: str,
+    claims: list[dict] | None = None,
+    source_url: str = "",
+    must_cite: bool = False,
+) -> list[dict]:
     issues: list[dict] = []
     claims = claims or []
     for check in skill.get("local_checks") or []:
@@ -80,6 +87,20 @@ def apply_local_checks(skill: dict, *, text: str, claims: list[dict] | None = No
                         "span": number,
                     }
                 )
+        elif kind == "cite_source":
+            if must_cite and source_url:
+                cited = source_url in (text or "") or any(
+                    source_url in str(claim.get("source_url") or "") for claim in claims
+                )
+                if not cited:
+                    issues.append(
+                        {
+                            "severity": severity,
+                            "code": "missing_source",
+                            "message": f"没有引用原始出处 {source_url}",
+                            "span": source_url,
+                        }
+                    )
         elif kind == "missing_question":
             if text and "?" not in text and "？" not in text:
                 issues.append(

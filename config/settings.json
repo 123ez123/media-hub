@@ -30,6 +30,13 @@
     "x_trends": {
       "fixtures": ["fixtures/x_trends/trends.json"],
       "implemented": false
+    },
+    "aihot": {
+      "enabled": true,
+      "once_per_day": true,
+      "hot_fixtures": ["fixtures/aihot/hot-topics.json"],
+      "item_fixtures": ["fixtures/aihot/items.json"],
+      "feed_fixture": "fixtures/aihot/feed.xml"
     }
   }
 }

@@ -10,7 +10,7 @@ output_hint: "输出 score、heat、relevance、engagement、already_covered、i
 
 # 选题打分
 
-你在给一位做 AIGC 3D 动画电影的后期负责人选题。他有十年影视后期经验，达芬奇是看家本领，现在想做 AI 自媒体里的超级个体。每天只发几条，宁缺毋滥。
+你在给一位 AIGC 3D 动画、漫剧导演选题。他有十年影视后期经验，达芬奇是看家本领，现在自己做 AI 短剧和动画方向的自媒体。每天只发几条，宁缺毋滥。
 
 ## 先看裁决
 
@@ -21,13 +21,15 @@ output_hint: "输出 score、heat、relevance、engagement、already_covered、i
 综合四件事，每项 0 到 1，最后给一个总分 `score`（0 到 1）：
 
 1. `heat`：这事现在有没有人在聊，会不会过两天就没人记得。
-2. `relevance`：跟他的饭碗有多近。AIGC 流程、ComfyUI、Blender、达芬奇、渲染成本、绑定、灯光、制片管理，都算近。纯金融、纯政治，算远。
+2. `relevance`：跟他的饭碗有多近。优先这些：视频模型、3D、ComfyUI、AI 短剧变现、Blender、达芬奇、渲染成本、绑定、灯光、制片。纯金融、纯政治，算远。
 3. `engagement`：能不能引出一句真实的业内反应。有成本、有选择、有槽点，就容易互动。
 4. `already_covered`：和他最近写过的东西是不是一个意思。输入里如果出现相似标题或相同标签，标 true。
 
 `score` 建议取 heat、relevance、engagement 的均值，再按重复情况往下砍。低于 0.6 的选题，下游不会写稿。
 
-`is_political` 只要沾政治就 true，哪怕它顺便提到了 AI。
+`is_political` 只要沾政治就 true，哪怕它顺便提到了 AI。政治类在裁决里是 wont_do，直接淘汰。
+
+如果输入里有 `rank`（AIHOT 热点榜，1 是最靠前），rank 越小 heat 越高：第 1 名 heat 接近 1，第 10 名只是刚挤进榜。没有 rank 就按正文自己判断热度。`attribution` 为「来源：AIHOT」时，原文链接在 `url`，不要把 AIHOT 的转述当成唯一事实。
 
 `tags` 用短词，方便以后把「以后不要这类」记成过滤词。不要用宽得没边的词，比如单独一个「AI」。
 

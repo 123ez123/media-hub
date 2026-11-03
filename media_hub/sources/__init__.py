@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from media_hub.context import App
+from media_hub.sources.aihot import AihotSource
 from media_hub.sources.feed import FeedSource
 from media_hub.sources.github import GitHubSource
 from media_hub.sources.inbox_drop import InboxDropSource
 from media_hub.sources.x_trends import XTrendsSource
 
-SOURCE_NAMES = ("inbox_drop", "rss", "github", "youtube", "bilibili", "x_trends")
+SOURCE_NAMES = ("inbox_drop", "rss", "github", "youtube", "bilibili", "x_trends", "aihot")
 
 
 def build_source(name: str):
@@ -24,6 +25,8 @@ def build_source(name: str):
         return FeedSource("bilibili", "video")
     if name == "x_trends":
         return XTrendsSource()
+    if name == "aihot":
+        return AihotSource()
     raise KeyError(name)
 
 

@@ -136,6 +136,71 @@ CSV 表头：`post_id,likes,replies,reposts,impressions`。
 
 配了密钥则会走 OpenAI 兼容接口（`base_url` + `model` + `api_key_env`）。本仓库的测试把这个调用 mock 掉了，不会真的打到接口。
 
+## 接 AIHOT
+
+AIHOT 是卡兹克的 AI 热点站，匿名只读，不要 Key。字段以 [llms.txt](https://aihot.news/llms.txt) 和 [OpenAPI 2.0.0](https://aihot.news/openapi-v1.json) 为准。
+
+每天一轮，不是轮询：`GET /api/v1/hot-topics`（热点榜 Top 10，`rank` 越靠前越该加分）和 `GET /api/v1/items?mode=selected&window=24h`（最近精选）。请求带 `User-Agent: media-hub/0.2`、`Accept-Encoding: gzip`，并保存 ETag，下次带 `If-None-Match`。429 和 5xx 按 `Retry-After` 退避。两个接口都失败时才退回 `https://aihot.news/feed.xml`。不抓全文，也不把 `links.story` 当成接口去请求。
+
+事件里只留标题、摘要、链接。`payload.attribution` 是「来源：AIHOT」，`url` 和 `payload.original_url` 是第三方原文。写帖必须带上这个原文链接，事实核查对不上就阻断。
+
+`config/settings.json` 里 `sources.aihot.enabled` 可以关掉。`offline: true`（默认）读 `fixtures/aihot/`。要抓线上：
+
+```bash
+python - << 'PY'
+import json
+from pathlib import Path
+path = Path("config/settings.json")
+data = json.loads(path.read_text())
+data["offline"] = False
+path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+PY
+python hub.py ingest --source aihot
+```
+
+同一天再跑会跳过，避免把公开接口打爆。想强制再抓，删掉 `data/aihot-state.json`。
+
+## 接 Notion
+
+卡片可以双向进 Notion，替代飞书。没配 `NOTION_TOKEN` 和 `NOTION_DATABASE_ID` 时，仍然只用本地 `hub/inbox.html` 和 `decide`。
+
+版本按 Notion 官方当前稳定版 `Notion-Version: 2026-03-11`（见 [Versioning](https://developers.notion.com/reference/versioning)）。2025-09-03 起数据库和 data source 分开了，程序会先读数据库，再用里面的 `data_source_id` 查询和建行。
+
+按官方 [Authorization](https://developers.notion.com/guides/get-started/authorization)：
+
+1. 在 Notion 创建一个内部集成，复制 integration secret，只写进本机 `.env` 的 `NOTION_TOKEN`。创建入口以该文档里的 My integrations / Developer portal 为准，目前是 <https://www.notion.so/profile/integrations>。
+2. 新建一个数据库，字段名和类型必须和下表一致。终端里也可以看：
+
+```bash
+python hub.py notion-schema
+```
+
+| 属性名 | Notion 类型 | 说明 |
+| --- | --- | --- |
+| 标题 | title | 这一条的标题 |
+| 卡片ID | rich_text | 本地卡片 id |
+| 序号 | number | 从 1 开始 |
+| 版本A | rich_text | 第一版文案 |
+| 版本B | rich_text | 第二版文案 |
+| 封面提示词 | rich_text | 提示词，不是图片 |
+| 风险 | rich_text | 风险提示 |
+| 来源 | url | 原始出处 |
+| 发A链接 | url | 版本 A 的 `https://x.com/intent/post?text=` 链接 |
+| 发B链接 | url | 版本 B 的 intent 链接 |
+| 选择 | select | 待定、发A、发B、跳过、以后别出这类 |
+| 状态 | select | 待选、已记录 |
+| 日期 | date | 当天日期 |
+
+3. 打开这个数据库，点右上角 •••，选 **Add connections**，把刚才的集成加进来。官方说明：没共享的话接口返回 404。
+4. 浏览器地址里，数据库页面那串 32 位 id 填进 `NOTION_DATABASE_ID`。
+
+```bash
+python hub.py notion-push
+python hub.py notion-pull
+```
+
+`notion-push` 按「卡片ID + 序号」幂等，不重复建行。`notion-pull` 只读「选择」不是待定、且「状态」仍是待选的行，写成已有的 `1A` / `1B` / `skip1` / `never1`，再把状态改成已记录。配了这两个环境变量之后，`daily` 会先 pull 再 push。发 A、发 B 链接只是给你在手机上点开自己发，系统不会替你发帖。
+
 ## 飞书
 
 `.env` 里设置：

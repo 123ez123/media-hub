@@ -14,6 +14,8 @@ def _block_network(monkeypatch):
     monkeypatch.delenv("FEISHU_BOT_WEBHOOK", raising=False)
     monkeypatch.delenv("WRITER_API_KEY", raising=False)
     monkeypatch.delenv("REVIEWER_API_KEY", raising=False)
+    monkeypatch.delenv("NOTION_TOKEN", raising=False)
+    monkeypatch.delenv("NOTION_DATABASE_ID", raising=False)
 
     def boom(*args, **kwargs):
         target = args[0] if args else kwargs
@@ -21,6 +23,7 @@ def _block_network(monkeypatch):
 
     monkeypatch.setattr("media_hub.net.http_get", boom)
     monkeypatch.setattr("media_hub.net.http_post_json", boom)
+    monkeypatch.setattr("media_hub.net.http_exchange", boom)
     monkeypatch.setattr("media_hub.llm.chat_complete", boom)
 
 

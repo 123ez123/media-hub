@@ -3,7 +3,7 @@
     "name": "选题打分",
     "when": {
       "source": "*",
-      "types": ["brief", "link", "article", "repo", "video", "trend"],
+      "types": ["brief", "link", "article", "repo", "video", "trend", "hot"],
       "min_score": 0
     },
     "action": "run_skill",

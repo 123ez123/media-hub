@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "query": {
+    "mode": "selected",
+    "category": null,
+    "window": "24h",
+    "q": null,
+    "by": "timeline",
+    "ordering": "timelineDesc"
+  },
+  "items": [
+    {
+      "id": "op93lgz2xx0ck3znfm724ebfu",
+      "title": "Revolut 将约 2000 名工程师迁移到自托管 GLM 编码",
+      "originalTitle": "Revolut moves to self-hosted GLM",
+      "summary": "据 Revolut AI 运营负责人 David Abitbol，公司把约 2000 名工程师迁到自托管 GLM 做编码，将 Claude Code 和 Codex 列为例外。",
+      "source": {
+        "name": "Hacker News：AI 热帖"
+      },
+      "links": {
+        "aihot": "https://aihot.news/items/op93lgz2xx0ck3znfm724ebfu",
+        "original": "https://twitter.com/guilleflorvs/status/2117379073785696395"
+      },
+      "publishedAt": "2026-11-02T22:11:24.000Z",
+      "discoveredAt": "2026-11-03T11:14:31.487Z",
+      "category": "industry",
+      "score": 76,
+      "selected": true,
+      "reason": "案例显示自托管开源模型在成本大幅下降后改变了工程师的使用习惯，对思考前沿 API 定价有参考意义。",
+      "attribution": {
+        "name": "AIHOT",
+        "url": "https://aihot.news/items/op93lgz2xx0ck3znfm724ebfu"
+      }
+    },
+    {
+      "id": "bfx52184e0ssnqgdq42o8dg36",
+      "title": "Mistral Large 4 以开放权重发布并附技术报告",
+      "originalTitle": "The story of how Le Chonk was built, told by the team behind it.",
+      "summary": "Mistral 团队成员 Pierre Stock 宣布 ML4（Mistral Large 4）正式开放权重，称其在代码智能体与网络安全方向具备前沿能力，且比三周前的 Preview 版本更高效、更紧凑。技术报告讲述其研发过程：https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B/blob/main/assets/technical_report.pdf，Mistral AI 官方转发并称可在 alphaxiv 上阅读这一研发故事（https://www.alphaxiv.org/abs/2611.mistral-large-4）。",
+      "source": {
+        "name": "X：Mistral AI (@MistralAI)"
+      },
+      "links": {
+        "aihot": "https://aihot.news/items/bfx52184e0ssnqgdq42o8dg36",
+        "original": "https://x.com/MistralAI/status/2117562068220195097"
+      },
+      "publishedAt": "2026-11-03T10:18:34.000Z",
+      "discoveredAt": "2026-11-03T10:30:30.874Z",
+      "category": "ai-models",
+      "score": 70,
+      "selected": true,
+      "reason": "原文给出模型权重开放入口与技术报告链接，读者可以据此了解模型在代码智能体与安全方向的能力定位。",
+      "attribution": {
+        "name": "AIHOT",
+        "url": "https://aihot.news/items/bfx52184e0ssnqgdq42o8dg36"
+      }
+    }
+  ],
+  "page": {
+    "count": 2,
+    "hasMore": false,
+    "nextCursor": null
+  }
+}

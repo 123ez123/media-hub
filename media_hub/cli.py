@@ -66,8 +66,17 @@ def main(argv: list[str] | None = None) -> int:
     metrics_cmd = sub.add_parser("import-metrics", help="从 CSV 导入帖子互动")
     metrics_cmd.add_argument("csv_path")
 
+    sub.add_parser("notion-schema", help="打印 Notion 数据库字段")
+    sub.add_parser("notion-push", help="把今日待发写到 Notion")
+    sub.add_parser("notion-pull", help="把 Notion 里的选择写回台账")
+
     try:
         args = parser.parse_args(argv)
+        if args.cmd == "notion-schema":
+            from media_hub.notion_sync import print_schema
+
+            print_schema()
+            return 0
         app = App(args.home)
         if args.cmd == "init":
             init_home(app)
@@ -87,6 +96,8 @@ def main(argv: list[str] | None = None) -> int:
             "daily": cmd_daily,
             "weekly": cmd_weekly,
             "import-metrics": cmd_metrics,
+            "notion-push": cmd_notion_push,
+            "notion-pull": cmd_notion_pull,
         }
         return handlers[args.cmd](app, args)
     except HubError as exc:
@@ -203,6 +214,12 @@ def cmd_complete(app: App, args) -> int:
 
 
 def cmd_daily(app: App, args) -> int:
+    from media_hub.notion_sync import notion_configured, pull_choices, push_take_select
+
+    if notion_configured():
+        pulled = pull_choices(app)
+        if pulled["applied"]:
+            print("从 Notion 收回选择：" + "，".join(item["option"] for item in pulled["applied"]))
     if not args.skip_ingest:
         result = ingest(app, args.source or None, live=args.live)
         print(f"入库：新 {result['inserted']} 条，重复丢弃 {result['discarded']} 条。")
@@ -215,6 +232,9 @@ def cmd_daily(app: App, args) -> int:
         waiting = [task for task in list_tasks(conn) if task["status"] == "waiting_worker"]
     if waiting:
         print(f"还有 {len(waiting)} 个任务等外部工人。写回 jobs/done 后运行 python hub.py complete-job <id>，或再跑一次 daily。")
+    if notion_configured():
+        pushed = push_take_select(app)
+        print(f"Notion：新建 {pushed['created']} 行，已有 {pushed['existing']} 行。")
     if card is None:
         print("今日没有待发成稿。")
         return 0
@@ -226,6 +246,33 @@ def cmd_weekly(app: App, args) -> int:
     del args
     path = build_weekly_report(app)
     print(f"周报已写好：{path}")
+    return 0
+
+
+def cmd_notion_push(app: App, args) -> int:
+    del args
+    from media_hub.notion_sync import push_take_select
+
+    result = push_take_select(app)
+    if not result["configured"]:
+        print("还没配 NOTION_TOKEN 或 NOTION_DATABASE_ID，没有写入。")
+        return 0
+    print(f"Notion：新建 {result['created']} 行，已有 {result['existing']} 行。")
+    return 0
+
+
+def cmd_notion_pull(app: App, args) -> int:
+    del args
+    from media_hub.notion_sync import pull_choices
+
+    result = pull_choices(app)
+    if not result["configured"]:
+        print("还没配 NOTION_TOKEN 或 NOTION_DATABASE_ID，没有读取。")
+        return 0
+    if not result["applied"]:
+        print("Notion 里没有新的选择。")
+        return 0
+    print("已写回：" + "，".join(item["option"] for item in result["applied"]))
     return 0
 
 

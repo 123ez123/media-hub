@@ -585,6 +585,9 @@ def _build_input(app: App, task: dict, event: dict) -> dict:
         "claims": payload.get("claims") or [],
         "writer_profile": payload.get("writer_profile") or "",
         "previous_versions": payload.get("previous_versions") or [],
+        "must_cite_source": bool(payload.get("must_cite_source")),
+        "attribution": payload.get("attribution") or "",
+        "rank": payload.get("rank"),
         "decisions": relevant_decisions(load_entries(app), task["skill"], event),
     }
 
@@ -785,6 +788,9 @@ def _finish_writer(conn, app: App, task: dict, event: dict, incoming: dict, outp
         source_url=incoming.get("url") or event.get("url") or "",
         feedback=[],
         human_note=incoming.get("human_note") or "",
+        must_cite_source=bool(incoming.get("must_cite_source")),
+        attribution=incoming.get("attribution") or "",
+        rank=incoming.get("rank"),
     )
     _done(conn, app, task, output)
 
@@ -831,7 +837,13 @@ def _finish_check(conn, app, task, event, incoming, skill, output, cards: list[d
     versions = incoming.get("versions") or []
     text = "\n".join(version.get("text") or "" for version in versions)
     claims = [claim for claim in (incoming.get("claims") or []) if isinstance(claim, dict)]
-    local_issues = apply_local_checks(skill, text=text, claims=claims)
+    local_issues = apply_local_checks(
+        skill,
+        text=text,
+        claims=claims,
+        source_url=incoming.get("url") or "",
+        must_cite=bool(incoming.get("must_cite_source")),
+    )
     model_issues = output.get("issues") or []
     issues = merge_issues(model_issues, local_issues)
     stored = dict(output)
@@ -1001,6 +1013,9 @@ def _emit(conn, app: App, parent: dict, type_: str, **updates) -> dict:
         "round": payload.get("round") or 1,
         "summary": parent.get("summary") or "",
         "source_url": parent.get("url") or "",
+        "must_cite_source": bool(payload.get("must_cite_source")),
+        "attribution": payload.get("attribution") or "",
+        "rank": payload.get("rank"),
     }
     body.update(updates)
     event = build_internal_event(app, parent, type_=type_, payload=body)

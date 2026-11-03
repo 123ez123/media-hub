@@ -69,7 +69,7 @@ def test_offline_ingest_all_sources(home: Path):
     (home / "inbox_drop" / "sample.md").write_text(sample.read_text(encoding="utf-8"), encoding="utf-8")
     code, out, err = run(home, "ingest")
     assert code == 0, err
-    assert "新 9 条" in out
+    assert "新 13 条" in out
     titles = {event["title"] for event in events(home)}
     assert "开源视频模型一周速递" in titles
     assert "studio/ComfyUI-Hair" in titles
@@ -77,8 +77,9 @@ def test_offline_ingest_all_sources(home: Path):
     assert "达芬奇节点树怎么接到 AIGC 镜头" in titles
     assert "AI 动画管线上热搜了" in titles
     assert "ComfyUI 毛发节点更新" in titles
+    assert "MIT 称 GPT-6 Astra 可直接改写模型权重" in titles
     kinds = {event["type"] for event in events(home)}
-    assert {"brief", "article", "repo", "video", "trend"} <= kinds
+    assert {"brief", "article", "repo", "video", "trend", "hot"} <= kinds
 
 
 def test_ingest_dedupe_same_url(home: Path):
@@ -126,6 +127,7 @@ def test_offline_false_skips_fixtures(home: Path):
     settings_path = home / "config" / "settings.json"
     settings = json.loads(settings_path.read_text(encoding="utf-8"))
     settings["offline"] = False
+    settings.setdefault("sources", {}).setdefault("aihot", {})["enabled"] = False
     settings_path.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
     code, out, err = run(home, "ingest")
     assert code == 0, err

@@ -22,7 +22,7 @@ def build_external_event(app: App, item: dict) -> dict:
         "summary": (item.get("summary") or "").strip(),
         "published_at": item.get("published_at") or app.now(),
         "payload": payload,
-        "dedupe_key": dedupe_key(source, url, title),
+        "dedupe_key": dedupe_key(source, item.get("dedupe_url") or url, title),
         "origin": "external",
         "status": "new",
         "bundle_id": event_id,
