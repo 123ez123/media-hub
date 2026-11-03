@@ -7,6 +7,7 @@ import re
 import urllib.error
 import urllib.request
 
+from media_hub import USER_AGENT
 from media_hub.errors import HubError, InvalidOutput
 
 
@@ -36,7 +37,7 @@ def chat_complete(
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
-            "User-Agent": "media-hub/0.1",
+            "User-Agent": USER_AGENT,
         },
     )
     try:

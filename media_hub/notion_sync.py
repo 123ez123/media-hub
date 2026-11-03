@@ -25,6 +25,7 @@ SCHEMA = (
     ("版本B", "rich_text", "第二版口语文案"),
     ("封面提示词", "rich_text", "封面提示词，不是图片"),
     ("风险", "rich_text", "审查留下的风险提示"),
+    ("原文要点", "rich_text", "可选。原文里抽出的短要点；库里没有这一列时推送会跳过"),
     ("来源", "url", "原始出处链接"),
     ("发A链接", "url", "版本 A 的 x.com/intent/post 链接，手机点开自己发"),
     ("发B链接", "url", "版本 B 的 x.com/intent/post 链接，手机点开自己发"),
@@ -95,6 +96,16 @@ class NotionClient:
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
         return self.transport(method, path, body, self.token)
 
+    def property_names(self) -> set[str] | None:
+        try:
+            data = self._call("GET", f"/v1/data_sources/{self.data_source_id()}")
+        except HubError:
+            return None
+        props = data.get("properties")
+        if not isinstance(props, dict):
+            return None
+        return set(props)
+
     def data_source_id(self) -> str:
         if self._data_source_id:
             return self._data_source_id
@@ -159,7 +170,7 @@ def push_take_select(app: App, client: NotionClient | None = None) -> dict:
         if key in existing:
             kept += 1
             continue
-        client.create_page(_properties(app, card, item))
+        client.create_page(_properties(app, card, item, client.property_names()))
         created += 1
     return {"configured": True, "created": created, "existing": kept, "card_id": card["id"]}
 
@@ -192,7 +203,30 @@ def pull_choices(app: App, client: NotionClient | None = None) -> dict:
         decide(app, card_id, option, note="来自 Notion")
         client.update_page(row["id"], {"状态": {"select": {"name": "已记录"}}})
         applied.append({"card_id": card_id, "option": option})
+    _close_cards_when_complete(app, {item["card_id"] for item in applied})
     return {"configured": True, "applied": applied}
+
+
+def _close_cards_when_complete(app: App, card_ids: set[str]) -> None:
+    """每一行都选完就关掉本地卡片，不用再跑 finish。"""
+    if not card_ids:
+        return
+    from media_hub.db import get_card, update_card
+
+    with session(app) as conn:
+        for card_id in card_ids:
+            card = get_card(conn, card_id)
+            if not card or card["type"] != "take_select" or card["status"] == "decided":
+                continue
+            items = (card.get("body") or {}).get("items") or []
+            if items and all(item.get("choice") for item in items):
+                update_card(
+                    conn,
+                    card_id,
+                    status="decided",
+                    decision=card.get("decision") or "notion",
+                    decided_at=app.now(),
+                )
 
 
 def _option_for(kind: str, index: int) -> str:
@@ -215,7 +249,7 @@ def _today_card(app: App) -> dict | None:
     return None
 
 
-def _properties(app: App, card: dict, item: dict) -> dict:
+def _properties(app: App, card: dict, item: dict, names: set[str] | None = None) -> dict:
     versions = {str(version.get("id")): version.get("text") or "" for version in item.get("versions") or []}
     text_a = versions.get("A") or (item.get("versions") or [{}])[0].get("text", "")
     text_b = versions.get("B") or ""
@@ -237,6 +271,9 @@ def _properties(app: App, card: dict, item: dict) -> dict:
         props["发A链接"] = {"url": intent_url(text_a)}
     if text_b:
         props["发B链接"] = {"url": intent_url(text_b)}
+    facts = [str(fact) for fact in (item.get("key_facts") or []) if fact]
+    if facts and names is not None and "原文要点" in names:
+        props["原文要点"] = _rich_prop("\n".join(facts))
     return props
 
 

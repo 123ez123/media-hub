@@ -10,6 +10,8 @@ local_checks:
     pattern: '\d+(?:\.\d+)?\s*(?:%|％|倍|美元|美金|元|块|万元|亿)'
   - type: cite_source
     severity: block
+  - type: numbers_in_source
+    severity: block
 output_hint: "只输出 issues 和 verdict，不要改写正文"
 ---
 
@@ -25,6 +27,7 @@ output_hint: "只输出 issues 和 verdict，不要改写正文"
 4. 政治内容如果漏网出现在稿子里，标阻断。
 5. 建议级的问题（比如出处有了但标题写得太满）只记录，不要当成阻断。
 6. 输入里 `must_cite_source` 为真时（例如来源：AIHOT），正文或 `claims.source_url` 必须出现原始出处链接 `url`。只写 AIHOT 站内页、不给原文，算阻断。系统会按 `cite_source` 再查一遍。
+7. 正文里的每一个阿拉伯数字都必须能在 `source_text` 里原样找到。`source_text_status` 为 `missing` 时，正文里出现任何数字都是阻断。系统按 `numbers_in_source` 再查一遍。
 
 严重级别只允许三个词：
 

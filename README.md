@@ -83,7 +83,38 @@ python hub.py decide "$(python hub.py cards | awk 'NR==1{print $1}')" 1A
 python hub.py weekly
 ```
 
-`decide` 那条会选今日待发里的第 1 条版本 A，并在终端打印 `https://x.com/intent/post?text=` 开头的链接。周报写在 `hub/reports/`。
+`decide` 那条会选今日待发里的第 1 条版本 A，并在终端打印 `https://x.com/intent/post?text=` 开头的链接。周报写在 `hub/reports/`。模拟工人写的稿会带上「原文 链接」，数字只保留原文里有的，所以事实核查能过。
+
+## 外部工人写稿
+
+默认 `config/settings.json` 里 `writer.provider` 和 `reviewer.provider` 都是 `external`。选题通过后，系统先把原文抓到 `data/articles/<hash>.txt`（离线则读 `fixtures/articles/`），再把任务写到 `jobs/pending/`。包里的 `input` 有 `source_text`、`key_facts`、`url`、`source_text_status`，`skill_markdown` 是文案规矩。
+
+```bash
+python hub.py daily
+python hub.py jobs
+```
+
+看完 `jobs/pending/<job_id>.json`，把结果写到 `jobs/done/<job_id>.json` 的 `output` 字段，然后：
+
+```bash
+python hub.py complete-job <job_id>
+python hub.py run-once
+```
+
+`source_text_status` 为 `missing` 时，只按摘要写，不要写任何阿拉伯数字。有原文时，每个数字都必须在 `source_text` 里出现，文末写 `原文` 加原始链接。抓不到 x.com 正文时会试 fxtwitter / vxtwitter 的公开 JSON，再不行就退回摘要。
+
+不想接工人、只想在本机看整条流水线，把两个 provider 改成 `mock`，再跑 `python hub.py daily`。mock 不调用任何模型接口。
+
+## 换成 DeepSeek
+
+写稿和审查可以改成 DeepSeek 的 OpenAI 兼容接口，地址是 `https://api.deepseek.com`，模型 `deepseek-chat`。密钥只放在环境变量 `DEEPSEEK_API_KEY`，程序不会把它打出来。
+
+1. 在 DeepSeek 开放平台申请密钥。
+2. 写入 `.env`：`DEEPSEEK_API_KEY=你的密钥`。
+3. 把 `config/settings.json` 里的 `writer.provider` 和 `reviewer.provider` 改成 `deepseek`。
+4. `python hub.py daily`。
+
+费用以官方定价页为准，这里不写单价：<https://api-docs.deepseek.com/quick_start/pricing>。没配密钥时任务会失败并写明未配置，不会假装写完，也不会去打接口。
 
 ## 每天怎么用
 
@@ -184,6 +215,7 @@ python hub.py notion-schema
 | 版本B | rich_text | 第二版文案 |
 | 封面提示词 | rich_text | 提示词，不是图片 |
 | 风险 | rich_text | 风险提示 |
+| 原文要点 | rich_text | 可选。原文短要点；数据库里没有这一列时，推送会跳过，不报错 |
 | 来源 | url | 原始出处 |
 | 发A链接 | url | 版本 A 的 `https://x.com/intent/post?text=` 链接 |
 | 发B链接 | url | 版本 B 的 intent 链接 |
@@ -199,7 +231,7 @@ python hub.py notion-push
 python hub.py notion-pull
 ```
 
-`notion-push` 按「卡片ID + 序号」幂等，不重复建行。`notion-pull` 只读「选择」不是待定、且「状态」仍是待选的行，写成已有的 `1A` / `1B` / `skip1` / `never1`，再把状态改成已记录。配了这两个环境变量之后，`daily` 会先 pull 再 push。发 A、发 B 链接只是给你在手机上点开自己发，系统不会替你发帖。
+`notion-push` 按「卡片ID + 序号」幂等，不重复建行。数据库里如果有「原文要点」，会写入抓到的要点；没有这一列就跳过。`notion-pull` 只读「选择」不是待定、且「状态」仍是待选的行，写成已有的 `1A` / `1B` / `skip1` / `never1`，再把状态改成已记录。这一张卡片上的每一行都选完后，本地卡片会自动变成已裁决，不用再跑 `finish`。还剩待定的行时，卡片保持打开。配了这两个环境变量之后，`daily` 会先 pull 再 push。发 A、发 B 链接只是给你在手机上点开自己发，系统不会替你发帖。
 
 ## 飞书
 

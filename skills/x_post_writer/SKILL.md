@@ -25,7 +25,11 @@ output_hint: "输出两个版本 versions，以及 claims、tags、topic_class�
 - 不碰政治。专业话题、娱乐和行业八卦可以。
 - 百分数、倍数、金额没有出处就删掉，改成不带数字的说法。出处写进 `claims`，也尽量写进正文。
 - 如果 `must_cite_source` 为真，正文里必须带上输入里的原始 `url`。来源是 AIHOT 时，引用的是第三方原文，不是只丢一个 aihot.news 链接。
+- 有原文链接时，正文以「原文 链接」收尾。
+- 每一个阿拉伯数字都必须出现在输入的 `source_text` 里。`source_text_status` 为 `missing` 时，只根据 `summary` 写，一个数字都不要写。
 - 不要喊人去关注、点赞、转发。问题本身会带来互动。
+
+写稿时优先读 `source_text` 和 `key_facts`。没有这两样，就别装得像读过全文。
 
 如果输入里有 `feedback`，这是上一轮核查或审查打回来的问题。这一版必须改掉阻断和重要问题，不要原样再交。
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 
@@ -125,6 +126,26 @@ def versions_for(title: str) -> tuple[str, str]:
     return text_a, text_b
 
 
+def _ground_draft(text: str, job: dict) -> str:
+    """演示工人：数字必须来自原文，文末带原文链接。特殊坏稿不走这里。"""
+    incoming = job.get("input") or {}
+    source = incoming.get("source_text") or ""
+    status = incoming.get("source_text_status") or ""
+    if status != "ok":
+        text = re.sub(r"\d+(?:\.\d+)?", "", text)
+    else:
+
+        def keep(match: re.Match) -> str:
+            token = match.group(0)
+            return token if token in source else ""
+
+        text = re.sub(r"\d+(?:\.\d+)?", keep, text)
+    url = incoming.get("url") or ""
+    if url and "原文" not in text:
+        text = text.rstrip() + f"\n原文 {url}"
+    return text
+
+
 def scripted_worker(job: dict) -> dict:
     """按标题回固定 JSON。禁词和无出处会一直犯，用来把审查打满三轮。"""
     skill = job["skill"]
@@ -147,6 +168,9 @@ def scripted_worker(job: dict) -> dict:
         }
     if skill == "x_post_writer":
         text_a, text_b = versions_for(title)
+        if "【" not in title:
+            text_a = _ground_draft(text_a, job)
+            text_b = _ground_draft(text_b, job)
         return {
             "versions": [
                 {"id": "A", "text": text_a, "hook": "钩子", "judgment": "判断", "question": "问题"},

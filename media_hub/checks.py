@@ -56,6 +56,8 @@ def apply_local_checks(
     claims: list[dict] | None = None,
     source_url: str = "",
     must_cite: bool = False,
+    source_text: str = "",
+    source_text_status: str = "",
 ) -> list[dict]:
     issues: list[dict] = []
     claims = claims or []
@@ -87,6 +89,29 @@ def apply_local_checks(
                         "span": number,
                     }
                 )
+        elif kind == "numbers_in_source":
+            if source_text_status not in {"ok", "missing"} and not source_text:
+                continue
+            for match in re.finditer(r"\d+(?:\.\d+)?", text or ""):
+                token = match.group(0)
+                if source_text_status == "missing" or not source_text:
+                    issues.append(
+                        {
+                            "severity": severity,
+                            "code": "number_without_source_text",
+                            "message": f"没有原文，不能写数字「{token}」",
+                            "span": token,
+                        }
+                    )
+                elif token not in source_text:
+                    issues.append(
+                        {
+                            "severity": severity,
+                            "code": "number_not_in_source",
+                            "message": f"数字「{token}」不在原文里",
+                            "span": token,
+                        }
+                    )
         elif kind == "cite_source":
             if must_cite and source_url:
                 cited = source_url in (text or "") or any(

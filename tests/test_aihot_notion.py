@@ -123,7 +123,7 @@ def test_aihot_etag_backoff_and_once_per_day(home: Path, monkeypatch):
     assert code == 0, err
     assert "新 0 条" in out
     assert sleeps == [0]
-    assert any(call["headers"].get("User-Agent") == "media-hub/0.2" for call in calls)
+    assert any(call["headers"].get("User-Agent") == "media-hub/0.3" for call in calls)
     assert any("If-None-Match" not in call["headers"] for call in calls)
     first_calls = len(calls)
     code, out, err = run(home, "ingest", "--source", "aihot")
@@ -173,8 +173,10 @@ class _Notion:
 
     def transport(self, method, path, body, token):
         assert token == "secret-test"
-        if method == "GET":
+        if method == "GET" and path.startswith("/v1/databases/"):
             return {"data_sources": [{"id": "ds-1", "name": "待发"}]}
+        if method == "GET" and "/data_sources/" in path:
+            return {"properties": {"标题": {"type": "title"}, "卡片ID": {"type": "rich_text"}}}
         if path.endswith("/query"):
             filt = (body or {}).get("filter") or {}
             rows = self.pages
@@ -254,6 +256,9 @@ def test_notion_push_is_idempotent_and_pull_decides(home: Path, monkeypatch):
     pulled = pull_choices(app)
     assert pulled["applied"] == [{"card_id": card["id"], "option": "1A"}]
     assert posts(home)[0]["text"] == "版本甲，你们呢？"
+    from tests.support import cards as load_cards
+
+    assert load_cards(home)[0]["status"] == "decided"
     assert fake.updates[0][1]["properties"]["状态"]["select"]["name"] == "已记录"
     code, out, err = run(home, "notion-schema")
     assert code == 0, err

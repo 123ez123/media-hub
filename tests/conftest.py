@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -30,4 +31,10 @@ def _block_network(monkeypatch):
 @pytest.fixture
 def home(tmp_path: Path) -> Path:
     assert main(["--home", str(tmp_path), "init"]) == 0
+    path = tmp_path / "config" / "settings.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["offline"] = True
+    data["writer"] = {"provider": "external"}
+    data["reviewer"] = {"provider": "external"}
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return tmp_path

@@ -6,6 +6,8 @@
   "font_path": "",
   "image_backend": "mock",
   "cover_aspect": "16:9",
+  "writer": {"provider": "external"},
+  "reviewer": {"provider": "external"},
   "sources": {
     "inbox_drop": {
       "path": "inbox_drop"

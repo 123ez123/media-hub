@@ -43,7 +43,9 @@ from media_hub.errors import HubError, InvalidOutput
 from media_hub.events import build_external_event, build_internal_event
 from media_hub.image.backend import MockImageBackend
 from media_hub.jobs import archive_job, list_pending, read_done, unwrap_done, write_pending
+from media_hub.articles import fetch_article
 from media_hub.posts import intent_url
+from media_hub.providers import DEEPSEEK_BASE, DEEPSEEK_MODEL, deepseek_key, mock_completion, provider_for
 from media_hub.profiles import (
     actual_call_cny,
     assert_review_independent,
@@ -334,95 +336,136 @@ def dispatch_one(app: App, task_id: str) -> None:
                 updated_at=app.now(),
             )
             return
-        estimate = estimate_call_cny(app, task["model_profile"])
-        entries = load_entries(app)
-        if budget_stopped(entries, app.today()):
-            update_task(
-                conn,
-                task_id,
-                status="failed",
-                error="今日预算已被叫停",
-                input_json=incoming,
-                updated_at=app.now(),
-            )
-            return
-        if would_exceed(conn, app, estimate):
-            card, created = _park_for_budget(conn, app, task, incoming, estimate)
-            if created and card is not None:
-                new_cards.append(card)
-        else:
-            profile = get_profile(app, task["model_profile"])
-            messages = _messages(skill, incoming)
-            key = ""
-            if profile.get("mode") != "external_worker":
-                key = os.environ.get(profile.get("api_key_env") or "", "").strip()
-            if profile.get("mode") == "external_worker" or not key:
-                job_id = new_id("job")
-                cost_id = record_estimate(
-                    conn,
-                    app,
-                    task_id=task_id,
-                    profile_name=profile["name"],
-                    model=profile.get("model") or "",
+        provider = provider_for(app, task["model_profile"])
+        if provider == "mock":
+            try:
+                new_cards.extend(
+                    _apply_output(
+                        conn,
+                        app,
+                        task,
+                        mock_completion(task["skill"], incoming),
+                        model_called=False,
+                        model_name="mock",
+                    )
                 )
-                job = _job_package(app, task, skill, incoming, messages, job_id)
+            except InvalidOutput as exc:
+                _retry_or_fail(conn, app, task, str(exc))
+        else:
+            estimate = estimate_call_cny(app, task["model_profile"])
+            entries = load_entries(app)
+            if budget_stopped(entries, app.today()):
                 update_task(
                     conn,
                     task_id,
-                    status="waiting_worker",
-                    job_id=job_id,
-                    cost_id=cost_id,
+                    status="failed",
+                    error="今日预算已被叫停",
                     input_json=incoming,
-                    error=None,
                     updated_at=app.now(),
                 )
+            elif would_exceed(conn, app, estimate):
+                card, created = _park_for_budget(conn, app, task, incoming, estimate)
+                if created and card is not None:
+                    new_cards.append(card)
             else:
-                update_task(conn, task_id, status="running", input_json=incoming, updated_at=app.now())
-                try:
-                    result = llm.chat_complete(
-                        base_url=profile["base_url"],
-                        api_key=key,
-                        model=profile["model"],
-                        messages=messages,
-                        temperature=float(profile.get("temperature") or 0.2),
+                profile = get_profile(app, task["model_profile"])
+                messages = _messages(skill, incoming)
+                if provider == "deepseek":
+                    key = deepseek_key()
+                    if not key:
+                        update_task(
+                            conn,
+                            task_id,
+                            status="failed",
+                            error="未配置 DEEPSEEK_API_KEY，没有调用接口",
+                            input_json=incoming,
+                            updated_at=app.now(),
+                        )
+                        key = ""
+                    profile = {
+                        **profile,
+                        "base_url": DEEPSEEK_BASE,
+                        "model": DEEPSEEK_MODEL,
+                        "mode": "openai",
+                    }
+                else:
+                    key = ""
+                    if profile.get("mode") != "external_worker":
+                        key = os.environ.get(profile.get("api_key_env") or "", "").strip()
+                if key:
+                    update_task(conn, task_id, status="running", input_json=incoming, updated_at=app.now())
+                    try:
+                        result = llm.chat_complete(
+                            base_url=profile["base_url"],
+                            api_key=key,
+                            model=profile["model"],
+                            messages=messages,
+                            temperature=float(profile.get("temperature") or 0.2),
+                        )
+                        output = llm.parse_model_json(result["content"])
+                    except (HubError, InvalidOutput, KeyError, IndexError, TypeError) as exc:
+                        _retry_or_fail(conn, app, task, "模型调用失败")
+                    else:
+                        usage = result.get("usage") or {}
+                        cost_id = record_estimate(
+                            conn,
+                            app,
+                            task_id=task_id,
+                            profile_name=profile["name"],
+                            model=profile.get("model") or "",
+                        )
+                        amount = actual_call_cny(
+                            app,
+                            profile["name"],
+                            int(usage.get("input_tokens") or 0),
+                            int(usage.get("output_tokens") or 0),
+                        )
+                        settle_actual(
+                            conn,
+                            app,
+                            cost_id=cost_id,
+                            task_id=task_id,
+                            profile_name=profile["name"],
+                            model=profile.get("model") or "",
+                            amount_cny=amount,
+                            input_tokens=int(usage.get("input_tokens") or 0),
+                            output_tokens=int(usage.get("output_tokens") or 0),
+                        )
+                        update_task(conn, task_id, cost_id=cost_id)
+                        task = get_task(conn, task_id)
+                        try:
+                            new_cards.extend(
+                                _apply_output(
+                                    conn,
+                                    app,
+                                    task,
+                                    output,
+                                    model_called=True,
+                                    model_name=profile.get("model") or "",
+                                )
+                            )
+                        except InvalidOutput as exc:
+                            _retry_or_fail(conn, app, task, str(exc))
+                elif provider != "deepseek":
+                    job_id = new_id("job")
+                    cost_id = record_estimate(
+                        conn,
+                        app,
+                        task_id=task_id,
+                        profile_name=profile["name"],
+                        model=profile.get("model") or "",
                     )
-                    output = llm.parse_model_json(result["content"])
-                except (HubError, InvalidOutput, KeyError, IndexError, TypeError) as exc:
-                    _retry_or_fail(conn, app, task, f"模型调用失败：{exc}")
-                    return
-                usage = result.get("usage") or {}
-                cost_id = record_estimate(
-                    conn,
-                    app,
-                    task_id=task_id,
-                    profile_name=profile["name"],
-                    model=profile.get("model") or "",
-                )
-                amount = actual_call_cny(
-                    app,
-                    profile["name"],
-                    int(usage.get("input_tokens") or 0),
-                    int(usage.get("output_tokens") or 0),
-                )
-                settle_actual(
-                    conn,
-                    app,
-                    cost_id=cost_id,
-                    task_id=task_id,
-                    profile_name=profile["name"],
-                    model=profile.get("model") or "",
-                    amount_cny=amount,
-                    input_tokens=int(usage.get("input_tokens") or 0),
-                    output_tokens=int(usage.get("output_tokens") or 0),
-                )
-                update_task(conn, task_id, cost_id=cost_id)
-                task = get_task(conn, task_id)
-                try:
-                    new_cards.extend(
-                        _apply_output(conn, app, task, output, model_called=True, model_name=profile.get("model") or "")
+                    job = _job_package(app, task, skill, incoming, messages, job_id)
+                    update_task(
+                        conn,
+                        task_id,
+                        status="waiting_worker",
+                        job_id=job_id,
+                        cost_id=cost_id,
+                        input_json=incoming,
+                        error=None,
+                        updated_at=app.now(),
                     )
-                except InvalidOutput as exc:
-                    _retry_or_fail(conn, app, task, str(exc))
     if job is not None:
         write_pending(app, job)
     if new_cards:
@@ -588,6 +631,9 @@ def _build_input(app: App, task: dict, event: dict) -> dict:
         "must_cite_source": bool(payload.get("must_cite_source")),
         "attribution": payload.get("attribution") or "",
         "rank": payload.get("rank"),
+        "source_text": payload.get("source_text") or "",
+        "source_text_status": payload.get("source_text_status") or "",
+        "key_facts": list(payload.get("key_facts") or []),
         "decisions": relevant_decisions(load_entries(app), task["skill"], event),
     }
 
@@ -751,6 +797,9 @@ def _normalize(skill_name: str, output: dict, skill: dict) -> dict:
 
 def _finish_score(conn, app: App, task: dict, event: dict, output: dict) -> None:
     filtered = output.get("is_political") or output.get("already_covered")
+    article = {"text": "", "key_facts": [], "status": ""}
+    if not filtered:
+        article = fetch_article(app, event.get("url") or "", summary=event.get("summary") or "")
     _emit(
         conn,
         app,
@@ -766,6 +815,9 @@ def _finish_score(conn, app: App, task: dict, event: dict, output: dict) -> None
         filtered=bool(filtered),
         versions=[],
         claims=[],
+        source_text=article.get("text") or "",
+        source_text_status=article.get("status") or "",
+        key_facts=article.get("key_facts") or [],
     )
     _done(conn, app, task, output)
 
@@ -791,6 +843,9 @@ def _finish_writer(conn, app: App, task: dict, event: dict, incoming: dict, outp
         must_cite_source=bool(incoming.get("must_cite_source")),
         attribution=incoming.get("attribution") or "",
         rank=incoming.get("rank"),
+        source_text=incoming.get("source_text") or "",
+        source_text_status=incoming.get("source_text_status") or "",
+        key_facts=list(incoming.get("key_facts") or []),
     )
     _done(conn, app, task, output)
 
@@ -843,6 +898,8 @@ def _finish_check(conn, app, task, event, incoming, skill, output, cards: list[d
         claims=claims,
         source_url=incoming.get("url") or "",
         must_cite=bool(incoming.get("must_cite_source")),
+        source_text=incoming.get("source_text") or "",
+        source_text_status=incoming.get("source_text_status") or "",
     )
     model_issues = output.get("issues") or []
     issues = merge_issues(model_issues, local_issues)
@@ -1016,6 +1073,9 @@ def _emit(conn, app: App, parent: dict, type_: str, **updates) -> dict:
         "must_cite_source": bool(payload.get("must_cite_source")),
         "attribution": payload.get("attribution") or "",
         "rank": payload.get("rank"),
+        "source_text": payload.get("source_text") or "",
+        "source_text_status": payload.get("source_text_status") or "",
+        "key_facts": list(payload.get("key_facts") or []),
     }
     body.update(updates)
     event = build_internal_event(app, parent, type_=type_, payload=body)
@@ -1111,6 +1171,7 @@ def _card_item(event: dict, index: int) -> dict:
         "tags": payload.get("tags") or [],
         "topic_class": payload.get("topic_class") or "",
         "hook_type": payload.get("hook_type") or "",
+        "key_facts": list(payload.get("key_facts") or []),
         "choice": None,
     }
 
