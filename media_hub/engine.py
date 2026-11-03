@@ -523,14 +523,23 @@ def complete_job(app: App, job_id: str) -> dict:
     archive_job(app, job_id)
     if new_cards:
         publish(app, new_cards)
-    if final and final["status"] == "done" and final["skill"] in {"longform_outline", "longform_master"}:
-        from media_hub.longform import finish_saved_master, publish_notion
+    if final and final["status"] == "done" and final["skill"] in {
+        "longform_outline",
+        "longform_master",
+        "x_article",
+        "wechat",
+        "zhihu",
+        "xiaohongshu",
+    }:
+        from media_hub.longform import finalize_after_platform, finish_saved_master, publish_notion
 
         lf_id = (final.get("input_json") or {}).get("longform_id") or ""
         if final["skill"] == "longform_master":
             finish_saved_master(app, lf_id)
-        else:
+        elif final["skill"] == "longform_outline":
             publish_notion(app, lf_id)
+        else:
+            finalize_after_platform(app, lf_id)
     return {
         "job_id": job_id,
         "task_id": final["id"] if final else "",
@@ -543,7 +552,10 @@ def complete_job(app: App, job_id: str) -> dict:
 def _worker_error(output: dict) -> bool:
     if "error" not in output:
         return False
-    return not any(key in output for key in ("versions", "score", "issues", "prompts", "verdict", "outline", "master"))
+    return not any(
+        key in output
+        for key in ("versions", "score", "issues", "prompts", "verdict", "outline", "master", "markdown", "slides", "caption")
+    )
 
 
 def _retry_or_fail(conn, app: App, task: dict, message: str) -> None:
@@ -687,7 +699,7 @@ def _apply_output(
     model_called: bool,
     model_name: str,
 ) -> list[dict]:
-    if task["skill"] in {"longform_outline", "longform_master"}:
+    if task["skill"] in {"longform_outline", "longform_master", "x_article", "wechat", "zhihu", "xiaohongshu"}:
         from media_hub.longform import apply_worker_output
 
         apply_worker_output(conn, app, task, output)

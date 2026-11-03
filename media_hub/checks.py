@@ -90,11 +90,13 @@ def apply_local_checks(
                     }
                 )
         elif kind == "numbers_in_source":
+            from media_hub.numbers import number_issues
+
             if source_text_status not in {"ok", "missing"} and not source_text:
                 continue
-            for match in re.finditer(r"\d+(?:\.\d+)?", text or ""):
-                token = match.group(0)
-                if source_text_status == "missing" or not source_text:
+            missing = source_text_status == "missing" or not source_text
+            for token in number_issues(text or "", "" if missing else source_text):
+                if missing:
                     issues.append(
                         {
                             "severity": severity,
@@ -103,7 +105,7 @@ def apply_local_checks(
                             "span": token,
                         }
                     )
-                elif token not in source_text:
+                else:
                     issues.append(
                         {
                             "severity": severity,

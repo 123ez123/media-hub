@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 from pathlib import Path
 
 from media_hub.context import App
@@ -67,7 +68,9 @@ def _send_multipart(path: str, body: dict, token: str) -> dict:
             detail = ""
         if token and token in detail:
             detail = detail.replace(token, "***")
-        raise HubError(f"Notion 文件上传 HTTP {status} {detail}".strip())
+        from media_hub.notion_sync import notion_error_message
+
+        raise HubError(notion_error_message(status, detail))
     if not response.get("body"):
         return {"id": path.split("/")[-2] if path.endswith("/send") else ""}
     return json.loads(response["body"])
@@ -94,14 +97,17 @@ def push_longform(app: App, lf_id: str, client: NotionClient | None = None) -> d
 
     record = get_longform(app, lf_id)
     props = _properties(app, record)
-    children = _children(app, record, client)
+    uploads = _load_uploads(_upload_path(app, lf_id))
+    children = _children(app, record, client, uploads)
+    _save_uploads(_upload_path(app, lf_id), uploads)
     existing = _find_page(client, lf_id)
+    owned = _owned_path(app, lf_id)
     if existing:
         page_id = existing["id"]
         client.update_page(page_id, props)
-        _replace_children(client, page_id, children)
+        _sync_children(client, page_id, children, owned)
     else:
-        page_id = _create_page(client, props, children)
+        page_id = _create_page(client, props, children, owned)
     set_notion_page(app, lf_id, page_id)
     return {"configured": True, "page_id": page_id, "created": existing is None}
 
@@ -134,7 +140,7 @@ def pull_longform(app: App, client: NotionClient | None = None) -> dict:
     return {"configured": True, "applied": applied}
 
 
-def _create_page(client: NotionClient, properties: dict, children: list[dict]) -> str:
+def _create_page(client: NotionClient, properties: dict, children: list[dict], owned_path: Path) -> str:
     first = children[:80]
     rest = children[80:]
     created = client._call(
@@ -149,17 +155,62 @@ def _create_page(client: NotionClient, properties: dict, children: list[dict]) -
     page_id = created.get("id") or ""
     if page_id and rest:
         client._call("PATCH", f"/v1/blocks/{page_id}/children", {"children": rest})
+    if page_id:
+        _save_owned(owned_path, [block.get("id") for block in _list_children(client, page_id) if block.get("id")])
     return page_id
 
 
-def _replace_children(client: NotionClient, page_id: str, children: list[dict]) -> None:
-    listed = client._call("GET", f"/v1/blocks/{page_id}/children", None)
-    for block in listed.get("results") or []:
+def _sync_children(client: NotionClient, page_id: str, children: list[dict], owned_path: Path) -> None:
+    """只改中台自己写过的块。用户后来加在页面上的块留着。"""
+    owned = set(_load_owned(owned_path))
+    listed = _list_children(client, page_id)
+    user_ids = {block.get("id") for block in listed if block.get("id") and block.get("id") not in owned}
+    for block in listed:
         block_id = block.get("id")
-        if block_id:
+        if block_id and block_id in owned:
             client._call("DELETE", f"/v1/blocks/{block_id}", None)
     for start in range(0, len(children), 50):
         client._call("PATCH", f"/v1/blocks/{page_id}/children", {"children": children[start : start + 50]})
+    refreshed = _list_children(client, page_id)
+    _save_owned(owned_path, [block.get("id") for block in refreshed if block.get("id") and block.get("id") not in user_ids])
+
+
+def _list_children(client: NotionClient, page_id: str) -> list[dict]:
+    found = []
+    cursor = None
+    for _ in range(5):
+        path = f"/v1/blocks/{page_id}/children"
+        if cursor:
+            path += f"?start_cursor={cursor}"
+        listed = client._call("GET", path, None)
+        found.extend(listed.get("results") or [])
+        if not listed.get("has_more") or not listed.get("next_cursor"):
+            break
+        cursor = listed.get("next_cursor")
+    return found
+
+
+def _owned_path(app: App, lf_id: str) -> Path:
+    return app.home / "hub" / "longform" / lf_id / "notion-owned.json"
+
+
+def _upload_path(app: App, lf_id: str) -> Path:
+    return app.home / "hub" / "longform" / lf_id / "notion-uploads.json"
+
+
+def _load_owned(path: Path) -> list[str]:
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return []
+    return [str(item) for item in data] if isinstance(data, list) else []
+
+
+def _save_owned(path: Path, ids: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(ids, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def _find_page(client: NotionClient, lf_id: str) -> dict | None:
@@ -186,9 +237,24 @@ def _properties(app: App, record: dict) -> dict:
     return props
 
 
-def _children(app: App, record: dict, client: NotionClient) -> list[dict]:
-    outline = record.get("outline") or "大纲还没写。"
-    blocks = [_toggle("大纲", _paragraphs(outline))]
+def _children(app: App, record: dict, client: NotionClient, uploads: dict) -> list[dict]:
+    folder = app.home / "hub" / "longform" / record["id"]
+    blocks: list[dict] = []
+    cover = folder / "images" / "cover.png"
+    if cover.exists():
+        blocks.append(_image_block(client, cover, uploads))
+    else:
+        prompt_path = folder / "images" / "cover-prompt.txt"
+        if prompt_path.exists():
+            blocks.extend(markdown_to_blocks("封面\n\n" + prompt_path.read_text(encoding="utf-8")))
+    blocks.append(_toggle("大纲", markdown_to_blocks(record.get("outline") or "大纲还没写。")))
+    if (record.get("master") or "").strip():
+        blocks.append(_toggle("母稿", markdown_to_blocks(record.get("master") or "")))
+    images = folder / "images"
+    for name in ("flow.png", "table.png", "chart.png"):
+        path = images / name
+        if path.exists():
+            blocks.append(_image_block(client, path, uploads))
     rendered = json.loads(record.get("platforms_json") or "{}")
     labels = {
         "x_article": "X Articles",
@@ -196,42 +262,110 @@ def _children(app: App, record: dict, client: NotionClient) -> list[dict]:
         "zhihu": "知乎",
         "xiaohongshu": "小红书",
     }
-    folder = app.home / "hub" / "longform" / record["id"]
     for key, label in labels.items():
         body = rendered.get(key) or {}
-        chunks = []
         if key == "xiaohongshu":
-            text = (body.get("caption") or "") + "\n" + (body.get("hashtags") or "")
-            chunks.extend(_paragraphs(text or "还没写"))
+            text = "\n\n".join(part for part in (body.get("caption"), body.get("hashtags")) if part)
+            chunks = markdown_to_blocks(text or "还没写")
+            xhs_dir = images / "xhs"
+            if xhs_dir.exists():
+                for image in sorted(xhs_dir.glob("*.png")):
+                    chunks.append(_image_block(client, image, uploads))
         else:
-            chunks.extend(_paragraphs(body.get("markdown") or "还没写"))
-        for image in _images_for(folder, key):
-            chunks.append(_image_block(client, image))
+            chunks = markdown_to_blocks(body.get("markdown") or "还没写")
         blocks.append(_toggle(label, chunks))
     return blocks
 
 
-def _images_for(folder: Path, platform: str) -> list[Path]:
-    images = folder / "images"
-    if platform == "xiaohongshu":
-        return sorted((images / "xhs").glob("*.png")) if (images / "xhs").exists() else []
-    found = []
-    for name in ("flow.png", "table.png", "chart.png"):
-        path = images / name
-        if path.exists():
-            found.append(path)
-    return found
+def markdown_to_blocks(markdown: str) -> list[dict]:
+    """把 Markdown 收成 Notion 块，不再把 # 和 ** 原样塞进段落。"""
+    blocks = []
+    for raw in (markdown or "").splitlines():
+        line = raw.rstrip()
+        if not line.strip():
+            continue
+        if line.startswith("### "):
+            blocks.append(_heading("heading_3", line[4:].strip()))
+        elif line.startswith("## "):
+            blocks.append(_heading("heading_2", line[3:].strip()))
+        elif line.startswith("# "):
+            blocks.append(_heading("heading_1", line[2:].strip()))
+        elif line.startswith("> "):
+            blocks.append(_rich_block("quote", line[2:].strip()))
+        elif line.startswith("- ") or line.startswith("* "):
+            blocks.append(_rich_block("bulleted_list_item", line[2:].strip()))
+        else:
+            blocks.append(_rich_block("paragraph", line.strip()))
+    return blocks or _paragraphs("（空）")
 
 
-def _image_block(client: NotionClient, path: Path) -> dict:
-    file_id = _try_upload(client, path)
+def _heading(kind: str, text: str) -> dict:
+    return {"object": "block", "type": kind, kind: {"rich_text": _rich_text(text)}}
+
+
+def _rich_block(kind: str, text: str) -> dict:
+    return {"object": "block", "type": kind, kind: {"rich_text": _rich_text(text)}}
+
+
+def _rich_text(text: str) -> list[dict]:
+    pattern = re.compile(r"\*\*(.+?)\*\*|\[([^\]]+)\]\((https?://[^)\s]+)\)")
+    pieces = []
+    cursor = 0
+    for match in pattern.finditer(text or ""):
+        if match.start() > cursor:
+            pieces.extend(_plain_chunks(text[cursor : match.start()]))
+        if match.group(1) is not None:
+            pieces.extend(_plain_chunks(match.group(1), bold=True))
+        else:
+            pieces.extend(_plain_chunks(match.group(2), url=match.group(3)))
+        cursor = match.end()
+    if cursor < len(text or ""):
+        pieces.extend(_plain_chunks((text or "")[cursor:]))
+    return pieces or [{"type": "text", "text": {"content": " "}}]
+
+
+def _plain_chunks(text: str, bold: bool = False, url: str = "") -> list[dict]:
+    chunks = []
+    for index in range(0, len(text), 1800):
+        piece = text[index : index + 1800]
+        if not piece:
+            continue
+        item = {"type": "text", "text": {"content": piece}}
+        if url:
+            item["text"]["link"] = {"url": url}
+        if bold:
+            item["annotations"] = {"bold": True}
+        chunks.append(item)
+    return chunks
+
+
+def _image_block(client: NotionClient, path: Path, uploads: dict) -> dict:
+    file_id = uploads.get(path.name) or _try_upload(client, path)
     if file_id:
+        uploads[path.name] = file_id
         return {
             "object": "block",
             "type": "image",
             "image": {"type": "file_upload", "file_upload": {"id": file_id}},
         }
-    return _paragraphs(f"图片文件：{path}（代码绘制或提示词，未上传。不使用别人的图。）")[0]
+    return _paragraphs(f"图片文件：{path}（代码绘制，未上传。不使用别人的图。）")[0]
+
+
+def _load_uploads(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_uploads(path: Path, uploads: dict) -> None:
+    if not uploads:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(uploads, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def _try_upload(client: NotionClient, path: Path) -> str:

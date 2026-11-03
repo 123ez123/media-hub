@@ -65,6 +65,14 @@ def print_longform_schema() -> None:
     print("发帖库的「选择」若要触发长文，请加上选项「写长文」。notion-push 会在读得到现有选项时补上这一项。")
 
 
+def notion_error_message(status: int, detail: str = "") -> str:
+    """404 多半是库没共享给集成。令牌不要出现在这句话里。"""
+    text = detail or ""
+    if status == 404 or "object_not_found" in text.lower() or "could not find" in text.lower():
+        return "数据库未共享给集成：在 Notion 里 ••• → Connections 加上你的集成"
+    return f"Notion 返回 HTTP {status} {text}".strip()
+
+
 def print_schema() -> None:
     print("Notion 数据库字段（属性名必须一致）")
     print("类型按 Notion 官方属性：title、rich_text、number、url、select、date。")
@@ -99,7 +107,7 @@ def default_transport(method: str, path: str, body: dict | None, token: str) -> 
             detail = ""
         if token and token in detail:
             detail = detail.replace(token, "***")
-        raise HubError(f"Notion 返回 HTTP {status} {detail}".strip())
+        raise HubError(notion_error_message(status, detail))
     if not response.get("body"):
         return {}
     return json.loads(response["body"])

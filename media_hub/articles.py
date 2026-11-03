@@ -74,11 +74,22 @@ def _missing(url: str) -> dict:
     return {"url": url, "status": "missing", "text": "", "key_facts": [], "via": ""}
 
 
-def _ok(url: str, text: str, via: str) -> dict:
+def html_title(html: str) -> str:
+    match = re.search(r"(?is)<title[^>]*>(.*?)</title>", html or "")
+    if not match:
+        return ""
+    text = re.sub(r"<[^>]+>", " ", match.group(1))
+    text = text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:120]
+
+
+def _ok(url: str, text: str, via: str, title: str = "") -> dict:
     clipped = (text or "").strip()[:TEXT_LIMIT]
     return {
         "url": url,
         "status": "ok",
+        "title": (title or "").strip(),
         "text": clipped,
         "key_facts": key_facts_from(clipped),
         "via": via,
@@ -159,10 +170,11 @@ def _fetch_live(url: str, summary: str) -> dict:
         return _missing(url)
     if int(response.get("status") or 0) != 200:
         return _missing(url)
-    text = extract_html(response.get("body") or "")
+    body = response.get("body") or ""
+    text = extract_html(body)
     if not text:
         return _missing(url)
-    return _ok(url, text, "html")
+    return _ok(url, text, "html", title=html_title(body))
 
 
 def _fetch_tweet(url: str) -> str:
@@ -196,7 +208,20 @@ def _fetch_tweet(url: str) -> str:
         except json.JSONDecodeError:
             continue
         tweet = data.get("tweet") if isinstance(data.get("tweet"), dict) else data
-        text = (tweet or {}).get("text") or (tweet or {}).get("full_text") or ""
-        if text.strip():
-            return text.strip()
+        text = _tweet_text(tweet or {})
+        if text:
+            return text
     return ""
+
+
+def _tweet_text(tweet: dict) -> str:
+    text = (tweet.get("text") or tweet.get("full_text") or "").strip()
+    quote = tweet.get("quote") or tweet.get("quoted_tweet") or tweet.get("quoted_status") or ""
+    quoted = ""
+    if isinstance(quote, dict):
+        quoted = (quote.get("text") or quote.get("full_text") or "").strip()
+    elif isinstance(quote, str):
+        quoted = quote.strip()
+    if quoted and quoted not in text:
+        text = f"{text}\n引用：{quoted}".strip()
+    return text

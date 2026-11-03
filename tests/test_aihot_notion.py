@@ -123,7 +123,7 @@ def test_aihot_etag_backoff_and_once_per_day(home: Path, monkeypatch):
     assert code == 0, err
     assert "新 0 条" in out
     assert sleeps == [0]
-    assert any(call["headers"].get("User-Agent") == "media-hub/0.4" for call in calls)
+    assert any(call["headers"].get("User-Agent") == "media-hub/0.4.1" for call in calls)
     assert any("If-None-Match" not in call["headers"] for call in calls)
     first_calls = len(calls)
     code, out, err = run(home, "ingest", "--source", "aihot")

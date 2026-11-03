@@ -55,6 +55,36 @@ def test_html_extract_and_x_fallback(home: Path, monkeypatch):
     assert broken["text"] == ""
 
 
+def test_tweet_quote_and_html_title(home: Path, monkeypatch):
+    def exchange(url, *, method="GET", headers=None, body=None, timeout=20):
+        if "fxtwitter" in url:
+            return {
+                "status": 200,
+                "headers": {},
+                "body": json.dumps(
+                    {"tweet": {"text": "主贴说了 12 小时。", "quote": {"text": "被引用的原文写了灯光队列。"}}}
+                ),
+            }
+        if url.startswith("https://example.com/titled"):
+            return {
+                "status": 200,
+                "headers": {},
+                "body": "<html><title>绑定要加一天</title><p>排期多了 12 小时。</p></html>",
+            }
+        return {"status": 404, "headers": {}, "body": ""}
+
+    monkeypatch.setattr("media_hub.net.http_exchange", exchange)
+    settings = json.loads((home / "config" / "settings.json").read_text(encoding="utf-8"))
+    settings["offline"] = False
+    (home / "config" / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    tweet = fetch_article(App(home), "https://x.com/someone/status/20", summary="")
+    assert "12" in tweet["text"]
+    assert "被引用的原文写了灯光队列" in tweet["text"]
+    page = fetch_article(App(home), "https://example.com/titled", summary="")
+    assert page["title"] == "绑定要加一天"
+    assert "12" in page["text"]
+
+
 def test_numbers_must_come_from_source_text(home: Path):
     skill = load_skill(App(home), "fact_check")
     blocked = apply_local_checks(

@@ -54,6 +54,32 @@ def draw_table(dest: Path, rows: list[tuple[str, str]]) -> Path:
     return dest
 
 
+def series_from_figures(figures: list[dict]) -> list[tuple[str, float]]:
+    pairs = []
+    for item in figures or []:
+        label = str(item.get("label") or "").strip()
+        if not label or item.get("value") is None:
+            continue
+        unit = str(item.get("unit") or "").strip()
+        if unit:
+            label = f"{label}（{unit}）"
+        try:
+            value = float(item["value"])
+        except (TypeError, ValueError):
+            continue
+        pairs.append((label[:18], value))
+        if len(pairs) >= 6:
+            break
+    return pairs
+
+
+def table_rows(figures: list[dict]) -> list[tuple[str, str]]:
+    rows = []
+    for label, value in series_from_figures(figures):
+        rows.append((label, f"{value:g}"))
+    return rows
+
+
 def draw_bars(dest: Path, pairs: list[tuple[str, float]]) -> Path | None:
     if not pairs:
         return None
@@ -65,16 +91,18 @@ def draw_bars(dest: Path, pairs: list[tuple[str, float]]) -> Path | None:
 
     font_path = resolve_font("")
     prop = font_manager.FontProperties(fname=font_path) if font_path else None
-    labels = [name[:10] for name, _value in pairs]
+    labels = [name for name, _value in pairs]
     values = [value for _name, value in pairs]
     fig, ax = plt.subplots(figsize=(10, 5.6), dpi=120)
     ax.bar(labels, values, color="#c4844a")
     if prop is not None:
-        ax.set_title("原文里的数字", fontproperties=prop)
-        for label in ax.get_xticklabels():
-            label.set_fontproperties(prop)
+        ax.set_title("资料里标出来的数字", fontproperties=prop)
+        ax.set_xticks(range(len(labels)))
+        ax.set_xticklabels(labels, fontproperties=prop, rotation=18, ha="right")
     else:
-        ax.set_title("原文里的数字")
+        ax.set_title("资料里标出来的数字")
+        ax.set_xticks(range(len(labels)))
+        ax.set_xticklabels(labels, rotation=18, ha="right")
     fig.tight_layout()
     dest.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(dest)
@@ -100,18 +128,18 @@ def cited_numbers(text: str) -> list[tuple[str, float]]:
 
 def draw_xhs_cards(folder: Path, points: list[str]) -> list[Path]:
     folder.mkdir(parents=True, exist_ok=True)
-    slides = [point for point in points if point][:9]
-    while len(slides) < 6:
-        slides.append("先看原文，再决定改哪一环")
+    slides = [point.strip() for point in points if point and point.strip()][:9]
     paths = []
     font = _font(72)
+    max_width = XHS_SIZE[0] - 160
     for index, point in enumerate(slides, start=1):
         image = Image.new("RGB", XHS_SIZE, "#1b2a4a" if index % 2 else "#c4844a")
         draw = ImageDraw.Draw(image)
         draw.text((80, 180), f"{index}", font=_font(48), fill="#fff8e7")
         y = 360
-        chunk = point[:40]
-        for line in _wrap(chunk, 8):
+        for line in wrap_by_width(point, font, max_width):
+            if y > XHS_SIZE[1] - 120:
+                break
             draw.text((80, y), line, font=font, fill="#fff8e7")
             y += 100
         path = folder / f"xhs-{index:02d}.png"
@@ -120,5 +148,26 @@ def draw_xhs_cards(folder: Path, points: list[str]) -> list[Path]:
     return paths
 
 
-def _wrap(text: str, size: int) -> list[str]:
-    return [text[i : i + size] for i in range(0, len(text), size)] or [text]
+def wrap_by_width(text: str, font: ImageFont.ImageFont, max_width: float) -> list[str]:
+    """按画出来的像素宽度换行，不按固定字数切断。"""
+    if not text:
+        return []
+    lines: list[str] = []
+    current = ""
+    for char in text:
+        trial = current + char
+        if current and _text_width(font, trial) > max_width:
+            lines.append(current)
+            current = char
+        else:
+            current = trial
+    if current:
+        lines.append(current)
+    return lines
+
+
+def _text_width(font: ImageFont.ImageFont, text: str) -> float:
+    if hasattr(font, "getlength"):
+        return float(font.getlength(text))
+    box = font.getbbox(text)
+    return float(box[2] - box[0])

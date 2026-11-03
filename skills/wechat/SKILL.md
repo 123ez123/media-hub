@@ -6,7 +6,7 @@ limits:
   chars_min: 2000
   chars_max: 4000
   aspect: "16:9"
-output_hint: "约 3000 字，小标题，Markdown 和可粘贴 HTML"
+output_hint: "只输出 JSON：{\"markdown\": \"2000 到 4000 字，小标题按内容起，不要把母稿按字数切段\", \"html\": \"可粘贴的简单 HTML\"}"
 ---
 
 # 微信公众号

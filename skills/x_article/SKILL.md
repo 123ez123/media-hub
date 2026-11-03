@@ -4,7 +4,7 @@ title: X Articles
 execution: local
 limits:
   aspect: "16:9"
-output_hint: "从母稿改成一篇带判断的 X Article，配 16:9 图"
+output_hint: "只输出 JSON：{\"markdown\": \"整段改写，不要从句子中间切断\", \"aspect\": \"16:9\"}"
 ---
 
 # X Articles

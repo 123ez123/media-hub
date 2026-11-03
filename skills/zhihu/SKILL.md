@@ -2,7 +2,7 @@
 name: zhihu
 title: 知乎
 execution: local
-output_hint: "先回答，再给最强的引用"
+output_hint: "只输出 JSON：{\"markdown\": \"先说结论，再列带原文链接的引用\"}"
 ---
 
 # 知乎

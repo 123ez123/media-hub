@@ -11,8 +11,9 @@ from media_hub.context import App
 from media_hub.db import insert_event, insert_task, list_events, session
 from media_hub.errors import HubError, InvalidOutput
 from media_hub.events import build_external_event
-from media_hub.explain_images import cited_numbers, draw_bars, draw_flow, draw_table, draw_xhs_cards
+from media_hub.explain_images import draw_bars, draw_flow, draw_table, draw_xhs_cards, series_from_figures, table_rows
 from media_hub.jobs import write_pending
+from media_hub.numbers import number_issues
 from media_hub.providers import provider_for
 from media_hub.research import collect_pack, source_blob
 from media_hub.skills import load_skill
@@ -31,12 +32,17 @@ def start_longform(app: App, ref: str) -> dict:
     if existing:
         return {"id": existing["id"], "status": existing["status"], "title": existing["title"], "existing": True}
     pack = collect_pack(app, url=url, title=event.get("title") or ref, summary=event.get("summary") or "")
+    title = _display_title(event.get("title") or "", ref, pack)
+    if title and title != (event.get("title") or ""):
+        with session(app) as conn:
+            conn.execute("UPDATE events SET title = ? WHERE id = ?", (title, event["id"]))
+        event["title"] = title
     lf_id = new_id("lf")
     now = app.now()
     record = {
         "id": lf_id,
         "event_id": event["id"],
-        "title": event.get("title") or ref,
+        "title": title or ref,
         "url": event.get("url") or ref,
         "status": "写作中",
         "platforms": json.dumps(list(_platforms(app)), ensure_ascii=False),
@@ -151,103 +157,184 @@ def apply_worker_output(conn, app: App, task: dict, output: dict) -> None:
         master = (output.get("master") or output.get("text") or "").strip()
         if not master:
             raise InvalidOutput("母稿是空的")
-        # 平台稿和出图放到事务外面做，避免套着另一条数据库连接。
+        # 平台稿放到事务外面做，避免套着另一条数据库连接。
         conn.execute(
             "UPDATE longforms SET master = ?, status = ?, updated_at = ? WHERE id = ?",
             (master, "写作中", app.now(), lf_id),
         )
+        (_folder(app, lf_id) / "master.md").write_text(master + "\n", encoding="utf-8")
+        return
+    if task["skill"] in PLATFORMS:
+        _store_platform(conn, app, lf_id, task["skill"], output)
         return
     raise HubError(f"不认识的长文技能 {task['skill']}")
 
 
 def finish_saved_master(app: App, lf_id: str) -> dict | None:
-    """工人回写母稿并提交之后，再拆平台、画图、审查。已经拆过的不重复做。"""
+    """工人回写母稿并提交之后，再按平台派写稿。平台齐了才画图和审查。"""
     if not lf_id:
         return None
     record = _get(app, lf_id)
     master = (record.get("master") or "").strip()
     if not master:
         return None
-    existing = json.loads(record.get("platforms_json") or "{}")
-    if existing:
-        return {"id": lf_id, "status": record["status"]}
-    return _finish_master(app, lf_id, master)
+    if _platforms_ready(record):
+        return finalize_longform(app, lf_id)
+    return _adapt_platforms(app, lf_id, master)
+
+
+def finalize_after_platform(app: App, lf_id: str) -> dict | None:
+    if not lf_id:
+        return None
+    record = _get(app, lf_id)
+    if not (record.get("master") or "").strip() or not _platforms_ready(record):
+        return {"id": lf_id, "status": record.get("status") or "写作中"}
+    return finalize_longform(app, lf_id)
 
 
 def _finish_master(app: App, lf_id: str, master: str) -> dict:
-    record = _get(app, lf_id)
-    pack = json.loads(record["pack_json"] or "{}")
     folder = _folder(app, lf_id)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "master.md").write_text(master + "\n", encoding="utf-8")
-    rendered = render_platforms(app, record["title"], master, pack, folder)
-    images = render_images(app, lf_id, pack, rendered)
+    with session(app) as conn:
+        conn.execute(
+            "UPDATE longforms SET master = ?, updated_at = ? WHERE id = ?",
+            (master, app.now(), lf_id),
+        )
+    return _adapt_platforms(app, lf_id, master)
+
+
+def _adapt_platforms(app: App, lf_id: str, master: str) -> dict:
+    record = _get(app, lf_id)
+    pack = json.loads(record["pack_json"] or "{}")
+    provider = provider_for(app, "writer")
+    wanted = _platforms(app)
+    if provider == "external":
+        for name in wanted:
+            _enqueue(app, lf_id, name, pack, master=master)
+        _update_status(app, lf_id, "写作中")
+        _push_notion(app, lf_id)
+        return {"id": lf_id, "status": "写作中"}
+    rendered = {}
+    for name in wanted:
+        if provider == "deepseek":
+            payload = _deepseek_json(app, name, record, pack, master)
+        else:
+            payload = _mock_platform(name, record["title"], master, pack)
+        rendered[name] = normalize_platform(name, payload)
+    _write_platform_files(_folder(app, lf_id), rendered)
+    with session(app) as conn:
+        conn.execute(
+            "UPDATE longforms SET platforms_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(rendered, ensure_ascii=False), app.now(), lf_id),
+        )
+    return finalize_longform(app, lf_id)
+
+
+def finalize_longform(app: App, lf_id: str) -> dict:
+    record = _get(app, lf_id)
+    master = (record.get("master") or "").strip()
+    pack = json.loads(record["pack_json"] or "{}")
+    rendered = json.loads(record.get("platforms_json") or "{}")
+    folder = _folder(app, lf_id)
+    _write_platform_files(folder, rendered)
+    images = render_images(app, lf_id, pack, rendered, master)
     review = review_longform(app, master, rendered, pack)
     status = "待发" if review["ok"] else "写作中"
     with session(app) as conn:
         conn.execute(
             """
             UPDATE longforms
-            SET master = ?, platforms_json = ?, review_json = ?, status = ?, updated_at = ?
+            SET review_json = ?, status = ?, updated_at = ?
             WHERE id = ?
             """,
-            (
-                master,
-                json.dumps(rendered, ensure_ascii=False),
-                json.dumps(review, ensure_ascii=False),
-                status,
-                app.now(),
-                lf_id,
-            ),
+            (json.dumps(review, ensure_ascii=False), status, app.now(), lf_id),
         )
     _push_notion(app, lf_id)
     return {"id": lf_id, "status": status, "review": review, "images": images}
 
 
-def render_platforms(app: App, title: str, master: str, pack: dict, folder: Path) -> dict:
-    del app
-    url = (pack.get("main") or {}).get("url") or ""
-    claims = pack.get("claims") or []
-    cite = claims[0]["source_url"] if claims else url
-    x_body = _clip(master, 1500)
-    wechat = _with_subheads(title, master)
-    zhihu = "先说结论：" + _clip(master, 500) + "\n\n" + "\n".join(
-        f"- {item['claim']}（原文 {item['source_url']}）" for item in claims[:6]
+def normalize_platform(skill: str, output: dict) -> dict:
+    if skill == "xiaohongshu":
+        slides = output.get("slides") or output.get("cards") or []
+        if isinstance(slides, str):
+            slides = [line.strip() for line in slides.splitlines() if line.strip()]
+        slides = [str(item).strip() for item in slides if str(item).strip()][:9]
+        if not slides:
+            raise InvalidOutput("小红书卡片是空的")
+        caption = str(output.get("caption") or "").strip()
+        tags = str(output.get("hashtags") or "#AI3D #动画流程 #AIGC").strip()
+        return {"caption": caption, "hashtags": tags, "slides": slides}
+    markdown = str(output.get("markdown") or output.get("text") or "").strip()
+    if not markdown:
+        raise InvalidOutput("平台稿是空的")
+    result = {"markdown": markdown}
+    if skill == "x_article":
+        result["aspect"] = str(output.get("aspect") or "16:9")
+    if skill == "wechat":
+        result["html"] = str(output.get("html") or "").strip() or _html(markdown)
+        result["aspect"] = "16:9"
+    return result
+
+
+def _store_platform(conn, app: App, lf_id: str, skill: str, output: dict) -> None:
+    row = conn.execute("SELECT platforms_json FROM longforms WHERE id = ?", (lf_id,)).fetchone()
+    if row is None:
+        raise HubError(f"没有这篇长文：{lf_id}")
+    rendered = json.loads(row["platforms_json"] or "{}")
+    rendered[skill] = normalize_platform(skill, output)
+    conn.execute(
+        "UPDATE longforms SET platforms_json = ?, updated_at = ? WHERE id = ?",
+        (json.dumps(rendered, ensure_ascii=False), app.now(), lf_id),
     )
-    points = [item["claim"][:40] for item in claims[:9]] or ["先看原文再改流程"]
-    while len(points) < 6:
-        points.append("先看原文，再决定改哪一环")
-    points = points[:9]
-    caption = _clip(" ".join(points), 300)
-    tags = "#AI3D #动画流程 #AIGC"
-    rendered = {
-        "x_article": {"markdown": f"# {title}\n\n{x_body}\n\n原文 {url}\n", "aspect": "16:9"},
-        "wechat": {"markdown": wechat, "html": _html(title, wechat), "aspect": "16:9"},
-        "zhihu": {"markdown": zhihu + f"\n\n原文 {cite}\n"},
-        "xiaohongshu": {"caption": caption, "hashtags": tags, "slides": points},
-    }
-    (folder / "x_article.md").write_text(rendered["x_article"]["markdown"], encoding="utf-8")
-    (folder / "wechat.md").write_text(rendered["wechat"]["markdown"], encoding="utf-8")
-    (folder / "wechat.html").write_text(rendered["wechat"]["html"], encoding="utf-8")
-    (folder / "zhihu.md").write_text(rendered["zhihu"]["markdown"], encoding="utf-8")
-    (folder / "xiaohongshu.md").write_text(caption + "\n" + tags + "\n", encoding="utf-8")
-    return rendered
+    _write_platform_files(_folder(app, lf_id), rendered)
 
 
-def render_images(app: App, lf_id: str, pack: dict, rendered: dict) -> dict:
+def _write_platform_files(folder: Path, rendered: dict) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    if rendered.get("x_article", {}).get("markdown"):
+        (folder / "x_article.md").write_text(rendered["x_article"]["markdown"], encoding="utf-8")
+    if rendered.get("wechat", {}).get("markdown"):
+        (folder / "wechat.md").write_text(rendered["wechat"]["markdown"], encoding="utf-8")
+        (folder / "wechat.html").write_text(rendered["wechat"].get("html") or _html(rendered["wechat"]["markdown"]), encoding="utf-8")
+    if rendered.get("zhihu", {}).get("markdown"):
+        (folder / "zhihu.md").write_text(rendered["zhihu"]["markdown"], encoding="utf-8")
+    xhs = rendered.get("xiaohongshu") or {}
+    if xhs:
+        (folder / "xiaohongshu.md").write_text(
+            (xhs.get("caption") or "") + "\n" + (xhs.get("hashtags") or "") + "\n",
+            encoding="utf-8",
+        )
+
+
+def _platforms_ready(record: dict) -> bool:
+    rendered = json.loads(record.get("platforms_json") or "{}")
+    wanted = json.loads(record.get("platforms") or "[]") or list(PLATFORMS)
+    return all(rendered.get(name) for name in wanted)
+
+
+def render_images(app: App, lf_id: str, pack: dict, rendered: dict, master: str) -> dict:
     folder = _folder(app, lf_id) / "images"
     folder.mkdir(parents=True, exist_ok=True)
     draw_flow(folder / "flow.png", ["选题", "原文", "母稿", "分发"])
-    rows = [(item["source_url"].split("/")[-1][:12], item["claim"][:18]) for item in (pack.get("claims") or [])[:4]]
+    figures = pack.get("figures") or []
+    rows = table_rows(figures)
+    table_path = folder / "table.png"
     if rows:
-        draw_table(folder / "table.png", rows)
-    numbers = cited_numbers(source_blob(pack))
-    chart = draw_bars(folder / "chart.png", numbers[:4]) if numbers else None
-    slides = rendered.get("xiaohongshu", {}).get("slides") or ["先看原文"]
+        draw_table(table_path, rows)
+    elif table_path.exists():
+        table_path.unlink()
+    pairs = series_from_figures(figures)
+    chart_path = folder / "chart.png"
+    chart = draw_bars(chart_path, pairs) if pairs else None
+    if chart is None and chart_path.exists():
+        chart_path.unlink()
+    slides = (rendered.get("xiaohongshu") or {}).get("slides") or []
     cards = draw_xhs_cards(folder / "xhs", slides)
+    angle = article_angle(master)
     prompt = (
         "16:9，日式 3D 动画电影静帧，真实光照和材质，画面上方留白给粗体中文标题，不要画面内小字。"
-        f"标题意思：{pack.get('title') or ''}"
+        f"标题意思：{angle}"
     )
     (folder / "cover-prompt.txt").write_text(prompt + "\n", encoding="utf-8")
     provider = ((app.settings().get("longform") or {}).get("image_provider")) or "none"
@@ -277,9 +364,15 @@ def review_longform(app: App, master: str, rendered: dict, pack: dict) -> dict:
             issues.append({"severity": "block", "message": f"母稿出现「{phrase}」"})
     if not (2000 <= len(master) <= 4000):
         issues.append({"severity": "block", "message": f"母稿长度 {len(master)}，需要 2000 到 4000 字"})
-    for token in re.findall(r"\d+(?:\.\d+)?", master):
-        if token not in blob:
-            issues.append({"severity": "block", "message": f"数字「{token}」不在资料包里"})
+    for token in _bad_numbers(master, blob):
+        issues.append({"severity": "block", "message": f"数字「{token}」不在资料包里"})
+    for name, body in rendered.items():
+        if not isinstance(body, dict):
+            continue
+        sample = "\n".join(str(body.get(key) or "") for key in ("markdown", "caption"))
+        sample += "\n" + "\n".join(str(item) for item in (body.get("slides") or []))
+        for token in _bad_numbers(sample, blob):
+            issues.append({"severity": "block", "message": f"{name} 里的数字「{token}」不在资料包里"})
     wechat = (rendered.get("wechat") or {}).get("markdown") or ""
     if wechat and not (2000 <= len(wechat) <= 4000):
         issues.append({"severity": "block", "message": "公众号正文长度不在 2000 到 4000 字"})
@@ -319,7 +412,11 @@ def _mock_outline(title: str, pack: dict) -> str:
 
 
 def _mock_master(title: str, pack: dict) -> str:
-    parts = [f"卧槽，{title}这事真的值得拆开讲。我做三维动画长片，先看流程和成本，不看口号。"]
+    angle = title if title and not _looks_like_url(title) else _angle_from_pack(pack, title)
+    parts = [
+        f"# {angle}",
+        f"卧槽，{angle}这事真的值得拆开讲。我做三维动画长片，先看流程和成本，不看口号。",
+    ]
     claims = pack.get("claims") or []
     if claims:
         for claim in claims:
@@ -367,6 +464,36 @@ def _deepseek_review(app: App, master: str, pack: dict) -> list[dict]:
     return found
 
 
+def _bad_numbers(text: str, corpus: str) -> list[str]:
+    return number_issues(text or "", corpus or "")
+
+
+def _deepseek_json(app: App, skill: str, record: dict, pack: dict, master: str) -> dict:
+    from media_hub import llm
+    from media_hub.providers import DEEPSEEK_BASE, DEEPSEEK_MODEL, deepseek_key
+
+    key = deepseek_key()
+    if not key:
+        raise HubError("未配置 DEEPSEEK_API_KEY，没有调用接口")
+    skill_doc = load_skill(app, skill)
+    result = llm.chat_complete(
+        base_url=DEEPSEEK_BASE,
+        api_key=key,
+        model=DEEPSEEK_MODEL,
+        messages=[
+            {"role": "system", "content": skill_doc["body"]},
+            {
+                "role": "user",
+                "content": json.dumps(
+                    {"title": record["title"], "master": master, "pack": pack},
+                    ensure_ascii=False,
+                )[:8000],
+            },
+        ],
+    )
+    return llm.parse_model_json(result["content"])
+
+
 def _deepseek_text(app: App, skill: str, record: dict, pack: dict) -> str:
     from media_hub import llm
     from media_hub.providers import DEEPSEEK_BASE, DEEPSEEK_MODEL, deepseek_key
@@ -388,12 +515,23 @@ def _deepseek_text(app: App, skill: str, record: dict, pack: dict) -> str:
     return (data.get("outline") or data.get("master") or data.get("text") or "").strip()
 
 
-def _enqueue(app: App, lf_id: str, skill: str, pack: dict) -> None:
+def _enqueue(app: App, lf_id: str, skill: str, pack: dict, master: str = "") -> None:
     from media_hub.skills import load_skill as load
 
+    record = _get(app, lf_id)
+    with session(app) as conn:
+        existing = conn.execute(
+            """
+            SELECT id FROM tasks
+            WHERE bundle_id = ? AND skill = ? AND status = 'waiting_worker'
+            LIMIT 1
+            """,
+            (lf_id, skill),
+        ).fetchone()
+    if existing:
+        return
     job_id = new_id("job")
     task_id = new_id("task")
-    record = _get(app, lf_id)
     now = app.now()
     skill_doc = load(app, skill)
     incoming = {
@@ -401,6 +539,8 @@ def _enqueue(app: App, lf_id: str, skill: str, pack: dict) -> None:
         "title": record["title"],
         "url": record["url"],
         "pack": pack,
+        "master": master,
+        "angle": article_angle(master) if master else record["title"],
         "skill_markdown": skill_doc["body"],
     }
     with session(app) as conn:
@@ -481,12 +621,9 @@ def set_notion_page(app: App, lf_id: str, page_id: str) -> None:
 
 
 def _push_notion(app: App, lf_id: str) -> None:
-    try:
-        from media_hub.longform_notion import push_longform
+    from media_hub.longform_notion import push_longform
 
-        push_longform(app, lf_id)
-    except HubError:
-        return
+    push_longform(app, lf_id)
 
 
 def _platforms(app: App) -> list[str]:
@@ -568,35 +705,173 @@ def _list(app: App) -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def _clip(text: str, limit: int) -> str:
-    text = text or ""
-    if len(text) <= limit:
-        return text
-    return text[:limit]
+def _display_title(title: str, ref: str, pack: dict) -> str:
+    page_title = ((pack.get("main") or {}).get("title") or "").strip()
+    if page_title:
+        return page_title
+    if title and not _looks_like_url(title) and title != ref:
+        return title
+    if title and not _looks_like_url(title):
+        return title
+    return _angle_from_pack(pack, title) or title or ref
 
 
-def _with_subheads(title: str, master: str) -> str:
-    body = master.strip()
-    cut_a = max(len(body) // 3, 1)
-    cut_b = max((len(body) * 2) // 3, cut_a)
-    text = (
-        f"# {title}\n\n"
-        f"## 先看结论\n\n{body[:cut_a]}\n\n"
-        f"## 流程和成本\n\n{body[cut_a:cut_b]}\n\n"
-        f"## 我们组会怎么用\n\n{body[cut_b:]}\n"
-    )
-    if len(text) > 4000:
-        text = text[:4000]
+def _looks_like_url(text: str) -> bool:
+    stripped = (text or "").strip()
+    return stripped.startswith("http://") or stripped.startswith("https://")
+
+
+def _angle_from_pack(pack: dict, title: str) -> str:
+    if title and not _looks_like_url(title):
+        return title
+    for fact in (pack.get("main") or {}).get("key_facts") or []:
+        cleaned = re.sub(r"https?://\S+", "", str(fact)).strip()
+        clause = re.split(r"[，。！？]", cleaned)[0].strip()
+        if clause:
+            return clause[:24]
+    return "先看流程和成本"
+
+
+def article_angle(master: str) -> str:
+    """封面用母稿里的判断，不用资料标题原句。"""
+    for line in (master or "").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("# "):
+            return stripped[2:].strip()
+    for line in (master or "").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        return re.split(r"[。！？]", stripped)[0].strip()[:40]
+    return ""
+
+
+def _mock_platform(skill: str, title: str, master: str, pack: dict) -> dict:
+    paragraphs = _chinese_paragraphs(master)
+    url = (pack.get("main") or {}).get("url") or ""
+    if skill == "x_article":
+        body = "\n\n".join(paragraphs[:3]) or article_angle(master)
+        return {"markdown": f"{body}\n\n原文 {url}\n", "aspect": "16:9"}
+    if skill == "wechat":
+        return {"markdown": _mock_wechat(title, paragraphs), "aspect": "16:9"}
+    if skill == "zhihu":
+        lead = paragraphs[0] if paragraphs else article_angle(master)
+        lines = ["先说结论：" + lead, ""]
+        for item in (pack.get("claims") or [])[:6]:
+            if item.get("source_url"):
+                lines.append(f"- {item['claim']}（原文 {item['source_url']}）")
+        if url:
+            lines.append(f"\n原文 {url}")
+        return {"markdown": "\n".join(lines).strip() + "\n"}
+    cards = _mock_cards(pack, paragraphs)
+    caption = _clip_sentence("。".join(cards), 300)
+    return {"caption": caption, "hashtags": "#AI3D #动画流程 #AIGC", "slides": cards}
+
+
+def _chinese_paragraphs(master: str) -> list[str]:
+    found = []
+    for part in re.split(r"\n\s*\n", master or ""):
+        text = part.strip()
+        if not text or text.startswith("#"):
+            continue
+        if _mostly_english(text):
+            continue
+        found.append(text)
+    return found
+
+
+def _mostly_english(text: str) -> bool:
+    letters = [char for char in text if char.isalpha()]
+    if len(letters) < 12:
+        return False
+    latin = [char for char in letters if ord(char) < 128]
+    return len(latin) / len(letters) > 0.7
+
+
+def _mock_wechat(title: str, paragraphs: list[str]) -> str:
+    heads = []
+    for paragraph in paragraphs:
+        clause = re.split(r"[，。！？]", paragraph)[0].strip()
+        if clause and clause not in heads and not clause.startswith("卧槽"):
+            heads.append(clause[:18])
+        if len(heads) == 3:
+            break
+    while len(heads) < 3:
+        heads.append(["排期怎么动", "成本落在哪一环", "组里会怎么用"][len(heads)])
+    buckets: list[list[str]] = [[], [], []]
+    usable = paragraphs or ["先看原文里的流程，再决定动哪一环。"]
+    for index, paragraph in enumerate(usable):
+        buckets[min(index * 3 // max(len(usable), 1), 2)].append(paragraph)
+    for index, bucket in enumerate(buckets):
+        if not bucket:
+            bucket.append(usable[index % len(usable)])
+
+    def render() -> str:
+        lines = [f"# {title}", ""]
+        for head, bucket in zip(heads, buckets):
+            lines.append(f"## {head}")
+            lines.append("")
+            for paragraph in bucket:
+                lines.append(paragraph)
+                lines.append("")
+        return "\n".join(lines).strip() + "\n"
+
+    text = render()
+    guard = 0
+    while len(text) > 4000 and guard < 40:
+        guard += 1
+        for bucket in reversed(buckets):
+            if len(bucket) > 1:
+                bucket.pop()
+                break
+        else:
+            break
+        text = render()
     return text
 
 
-def _html(title: str, markdown: str) -> str:
-    parts = ["<article>", f"<h1>{_escape(title)}</h1>"]
+def _mock_cards(pack: dict, paragraphs: list[str]) -> list[str]:
+    cards = []
+    for fact in (pack.get("main") or {}).get("key_facts") or []:
+        clause = re.split(r"[，。！？]", re.sub(r"https?://\S+", "", str(fact)))[0].strip()
+        if clause and clause not in cards:
+            cards.append(clause[:28])
+    for paragraph in paragraphs:
+        clause = re.split(r"[，。！？]", paragraph)[0].strip()
+        if clause and clause not in cards and not clause.startswith("卧槽"):
+            cards.append(clause[:28])
+        if len(cards) >= 6:
+            break
+    extras = ["绑定先动", "灯光队列会跟着变", "成本落在排期上", "先核对原文", "别先改发言稿", "渲染按队列走"]
+    for extra in extras:
+        if len(cards) >= 6:
+            break
+        if extra not in cards:
+            cards.append(extra)
+    return cards[:9]
+
+
+def _clip_sentence(text: str, limit: int) -> str:
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    for sep in ("。", "！", "？", "；"):
+        index = cut.rfind(sep)
+        if index >= 20:
+            return cut[: index + 1]
+    return cut
+
+
+def _html(markdown: str) -> str:
+    parts = ["<article>"]
     for line in markdown.splitlines():
-        if line.startswith("## "):
+        if line.startswith("### "):
+            parts.append(f"<h3>{_escape(line[4:])}</h3>")
+        elif line.startswith("## "):
             parts.append(f"<h2>{_escape(line[3:])}</h2>")
         elif line.startswith("# "):
-            continue
+            parts.append(f"<h1>{_escape(line[2:])}</h1>")
         elif line.strip():
             parts.append(f"<p>{_escape(line)}</p>")
     parts.append("</article>")

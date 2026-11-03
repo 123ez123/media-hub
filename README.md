@@ -171,7 +171,7 @@ CSV 表头：`post_id,likes,replies,reposts,impressions`。
 
 AIHOT 是卡兹克的 AI 热点站，匿名只读，不要 Key。字段以 [llms.txt](https://aihot.news/llms.txt) 和 [OpenAPI 2.0.0](https://aihot.news/openapi-v1.json) 为准。
 
-每天一轮，不是轮询：`GET /api/v1/hot-topics`（热点榜 Top 10，`rank` 越靠前越该加分）和 `GET /api/v1/items?mode=selected&window=24h`（最近精选）。请求带 `User-Agent: media-hub/0.4`、`Accept-Encoding: gzip`，并保存 ETag，下次带 `If-None-Match`。429 和 5xx 按 `Retry-After` 退避。两个接口都失败时才退回 `https://aihot.news/feed.xml`。不抓全文，也不把 `links.story` 当成接口去请求。
+每天一轮，不是轮询：`GET /api/v1/hot-topics`（热点榜 Top 10，`rank` 越靠前越该加分）和 `GET /api/v1/items?mode=selected&window=24h`（最近精选）。请求带 `User-Agent: media-hub/0.4.1`、`Accept-Encoding: gzip`，并保存 ETag，下次带 `If-None-Match`。429 和 5xx 按 `Retry-After` 退避。两个接口都失败时才退回 `https://aihot.news/feed.xml`。不抓全文，也不把 `links.story` 当成接口去请求。
 
 事件里只留标题、摘要、链接。`payload.attribution` 是「来源：AIHOT」，`url` 和 `payload.original_url` 是第三方原文。写帖必须带上这个原文链接，事实核查对不上就阻断。
 
@@ -279,11 +279,11 @@ python hub.py redraft 卡片id
 
 写稿通道和短帖一样，改 `config/settings.json`：
 
-- `writer.provider` 为 `external`（默认）：大纲和母稿各落一张 `jobs/pending`。写回 `jobs/done/<job_id>.json` 的 `output.outline` 或 `output.master`，再 `python hub.py complete-job <job_id>`。
+- `writer.provider` 为 `external`（默认）：大纲、母稿、以及四个平台各落一张 `jobs/pending`。写回 `jobs/done/<job_id>.json` 的 `output.outline`、`output.master`，或平台稿的 `output.markdown` / `output.slides`，再 `python hub.py complete-job <job_id>`。平台稿按对应 `skills/` 来写，不要从句子中间切断。
 - `mock`：本地按资料包拼一版，方便离线看流程。
 - `deepseek`：要本机 `.env` 里的 `DEEPSEEK_API_KEY`。没密钥就停，不会打接口。
 
-人要先看大纲。状态是「待审大纲」时，在 Notion 长文库把「状态」改成「大纲通过」或「重写」，再 `notion-pull`。也可以用上面的 `--approve`。通过之后才写 2000 到 4000 字的母稿，并拆平台：
+人要先看大纲。状态是「待审大纲」时，在 Notion 长文库把「状态」改成「大纲通过」或「重写」，再 `notion-pull`。也可以用上面的 `--approve`。通过之后才写 2000 到 4000 字的母稿。母稿回来以后，每个平台再单独写一版：
 
 | 平台 | 技能 | 成稿 |
 | --- | --- | --- |
@@ -307,7 +307,9 @@ python hub.py redraft 卡片id
 | 来源 | url | 主原文 |
 | 日期 | date | 立项日期 |
 
-一篇一页。页正文先是大纲，再按平台用折叠标题放下文稿。图片走 Notion 文件上传；上传失败就在段落里写本地路径 `hub/longform/<id>/`。`notion-push` / `notion-pull` 对同一篇是幂等的。把状态改成「已发」只记一笔，不会真的发出去。
+一篇一页。顺序是封面、大纲、母稿（折叠）、每个平台一个折叠。解释图只上传一次，小红书卡片只出现在小红书那一节。Markdown 会收成标题、列表、加粗、链接和引用，不再整段粘贴。再次推送只替换中台自己写过的块，不会删掉你后来加的块。图片上传失败就在段落里写本地路径 `hub/longform/<id>/`。数据库没共享给集成时，命令会以非 0 退出，并提示在 Notion 里 ••• → Connections 加上集成。把状态改成「已发」只记一笔，不会真的发出去。
+
+直接 `longform <链接>` 而本地没有这条选题时，标题用页面 `<title>`，不用链接本身。封面提示词按母稿的判断来写，不按资料标题原句。柱状图只画带标签的数字；资料里没有这种数字就不画。
 
 成稿在 `hub/longform/<长文ID>/`。某张待发卡片想整卡重写时：
 

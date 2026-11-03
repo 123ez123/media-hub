@@ -7,7 +7,7 @@ limits:
   slides_max: 9
   caption_chars: 300
   image: "1080x1440"
-output_hint: "6 到 9 张竖图卡片，加约 300 字配文和话题标签"
+output_hint: "只输出 JSON：{\"slides\": [\"卡片大字，6 到 9 条\"], \"caption\": \"约 300 字\", \"hashtags\": \"#话题\"}"
 ---
 
 # 小红书

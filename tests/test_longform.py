@@ -220,6 +220,18 @@ def test_mock_longform_review_images_and_notion(home: Path, monkeypatch):
     images = [block for block in _walk(fake.children[fake.pages[0]["id"]]) if block.get("type") == "image"]
     assert images
     assert images[0]["image"]["file_upload"]["id"].startswith("upl-")
+    titles = []
+    for block in _walk(fake.children[fake.pages[0]["id"]]):
+        for key in ("heading_1", "heading_2", "heading_3"):
+            rich = ((block.get(key) or {}).get("rich_text")) or []
+            if rich:
+                titles.append(rich[0]["text"]["content"])
+        if block.get("type") == "paragraph":
+            content = block["paragraph"]["rich_text"][0]["text"]["content"]
+            assert not content.startswith("# ")
+            assert not content.startswith("## ")
+    assert "母稿" in titles and "大纲" in titles
+    assert len([item for item in fake.uploads if item.get("filename") == "flow.png"]) == 1
     assert any(item.get("send") for item in fake.uploads)
     from media_hub.longform_notion import push_longform
 
@@ -269,9 +281,34 @@ def test_external_worker_outline_then_master(home: Path):
     done.write_text(json.dumps({"output": {"master": master}}, ensure_ascii=False), encoding="utf-8")
     code, out, err = run(home, "complete-job", master_job["job_id"])
     assert code == 0, err
-    stored = rows(home, "SELECT status, review_json FROM longforms")[0]
+    assert rows(home, "SELECT status FROM longforms")[0]["status"] == "写作中"
+    pending = list((home / "jobs" / "pending").glob("*.json"))
+    assert {json.loads(path.read_text(encoding="utf-8"))["skill"] for path in pending} == {
+        "x_article",
+        "wechat",
+        "zhihu",
+        "xiaohongshu",
+    }
+    slides = ["绑定先动", "灯光队列会跟着变", "成本落在排期上", "先核对原文", "别先改发言稿", "渲染按队列走"]
+    for path in pending:
+        job = json.loads(path.read_text(encoding="utf-8"))
+        assert "skill_markdown" in job
+        if job["skill"] == "xiaohongshu":
+            output = {"slides": slides, "caption": "先看排期，再决定动哪一环。", "hashtags": "#AI3D"}
+        elif job["skill"] == "wechat":
+            output = {"markdown": "# 排期\n\n" + master}
+        elif job["skill"] == "zhihu":
+            output = {"markdown": "先说结论：原文写了 12 小时。\n\n原文 https://example.com/pipeline-note\n"}
+        else:
+            output = {"markdown": "原文写了 12 小时。先看流程。\n\n原文 https://example.com/pipeline-note\n", "aspect": "16:9"}
+        done = home / "jobs" / "done" / f"{job['job_id']}.json"
+        done.write_text(json.dumps({"output": output}, ensure_ascii=False), encoding="utf-8")
+        code, out, err = run(home, "complete-job", job["job_id"])
+        assert code == 0, err
+    stored = rows(home, "SELECT status, review_json, platforms_json FROM longforms")[0]
     assert stored["status"] == "待发"
     assert json.loads(stored["review_json"])["ok"] is True
+    assert json.loads(stored["platforms_json"])["xiaohongshu"]["slides"] == slides
 
 
 def test_unsourced_number_blocks_review(home: Path):
@@ -439,6 +476,117 @@ class _ChoiceNotion:
                     page["properties"]["状态"] = body["properties"]["状态"]
             return {"id": page_id}
         raise AssertionError((method, path))
+
+
+def test_numbers_units_urls_and_whole_tokens():
+    from media_hub.numbers import number_issues
+    from media_hub.research import source_blob
+
+    assert number_issues("估值到了 170 亿。", "公司给出 17B 的估值。") == []
+    assert number_issues("报价是 $17.5B。", "term sheet 写了 17.5B。") == []
+    assert number_issues("这是 twelvefold。", "大约 12 倍。") == []
+    assert number_issues("这里只写 17。", "原文是 17.5。") == ["17"]
+    assert number_issues("链接在 https://example.com/a17 就好。", "正文没有数字") == []
+    pack = {"summary": "预算是 9。", "main": {"text": "正文不写数字。", "status": "ok", "key_facts": []}, "related": []}
+    assert number_issues("预算是 9。", source_blob(pack)) == []
+    assert number_issues("预算是 8。", source_blob(pack)) == ["8"]
+
+
+def test_page_title_and_cover_angle(home: Path):
+    from media_hub.articles import article_hash
+    from media_hub.longform import article_angle, render_images
+
+    url = "https://example.com/titled-piece"
+    folder = home / "fixtures" / "articles"
+    folder.mkdir(parents=True, exist_ok=True)
+    payload = {"title": "绑定要加一天", "text": "排期多了 12 小时。灯光也要改。", "status": "ok"}
+    (folder / f"{article_hash(url)}.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    code, out, err = run(home, "longform", url)
+    assert code == 0, err
+    stored = rows(home, "SELECT title FROM longforms")[0]
+    assert stored["title"] == "绑定要加一天"
+    assert url not in stored["title"]
+    master = "# 排期才是成本\n\n正文不引用资料标题。"
+    render_images(
+        App(home),
+        "lf_angle",
+        {"title": "资料原标题不能上封面", "figures": []},
+        {"xiaohongshu": {"slides": ["绑定先动"]}},
+        master,
+    )
+    prompt = (home / "hub" / "longform" / "lf_angle" / "images" / "cover-prompt.txt").read_text(encoding="utf-8")
+    assert article_angle(master) == "排期才是成本"
+    assert "排期才是成本" in prompt
+    assert "资料原标题" not in prompt
+    assert not (home / "hub" / "longform" / "lf_angle" / "images" / "chart.png").exists()
+
+
+def test_labeled_figures_and_pixel_wrap(home: Path):
+    from media_hub.explain_images import series_from_figures, wrap_by_width, _font
+    from media_hub.longform import _mock_wechat, _chinese_paragraphs
+    from media_hub.research import collect_pack
+
+    _article(home, SOURCE, ARTICLE)
+    _article(home, GITHUB, "仓库说明这份流程耗了 12 小时。")
+    pack = collect_pack(App(home), url=SOURCE, title="绑定流程", summary="预算是 9。")
+    assert pack["figures"]
+    assert any(item["unit"] == "小时" and item["value"] == 12 for item in pack["figures"])
+    assert all("http" not in item["label"] and item["source"].startswith("http") for item in pack["figures"])
+    assert series_from_figures([]) == []
+    assert series_from_figures(pack["figures"])[0][0].endswith("（小时）")
+    sentence = "绑定先加一天，灯光队列跟着动，这句必须整句留下。"
+    text = _mock_wechat("排期", _chinese_paragraphs("# 排期\n\n" + sentence + "\n\n另一句也要完整留下。"))
+    assert sentence in text
+    assert "先看结论" not in text
+    font = _font(72)
+    wide = wrap_by_width("绑定流程先看排期灯光队列跟着动", font, 4000)
+    assert wide == ["绑定流程先看排期灯光队列跟着动"]
+    from media_hub.longform_notion import markdown_to_blocks
+
+    blocks = markdown_to_blocks("## 小标题\n\n- 要点 **成本**\n\n> 原话\n\n见 [原文](https://example.com/a)\n")
+    assert [block["type"] for block in blocks] == ["heading_2", "bulleted_list_item", "quote", "paragraph"]
+    linked = blocks[-1]["paragraph"]["rich_text"][-1]["text"]
+    assert linked["content"] == "原文"
+    assert linked["link"]["url"] == "https://example.com/a"
+    assert blocks[1]["bulleted_list_item"]["rich_text"][1]["annotations"]["bold"] is True
+
+
+def test_notion_404_and_user_blocks(home: Path, monkeypatch):
+    def exchange(url, *, method="GET", headers=None, body=None, timeout=20):
+        return {"status": 404, "headers": {}, "body": json.dumps({"message": "Could not find database secret-test"})}
+
+    monkeypatch.setattr("media_hub.net.http_exchange", exchange)
+    monkeypatch.setenv("NOTION_TOKEN", "secret-test")
+    monkeypatch.setenv("NOTION_LONGFORM_DATABASE_ID", "db-lf")
+    code, out, err = run(home, "longform", "https://example.com/not-shared")
+    assert code == 2
+    assert "数据库未共享给集成" in err
+    assert "Connections" in err
+    assert "secret-test" not in err
+    assert "secret-test" not in out
+
+
+def test_republish_keeps_user_blocks(home: Path, monkeypatch):
+    from media_hub.longform_notion import push_longform
+    from media_hub.notion_sync import NotionClient
+
+    _config(home, writer={"provider": "mock"})
+    _article(home, SOURCE, ARTICLE)
+    fake = _LongformNotion()
+    client = NotionClient("secret-test", "db-lf", transport=fake.transport)
+    monkeypatch.setattr("media_hub.longform_notion.client_from_env", lambda: client)
+    code, out, err = run(home, "longform", SOURCE)
+    assert code == 0, err
+    lf_id = out.split()[1]
+    page_id = fake.pages[0]["id"]
+    fake.children[page_id].append({"id": "user-block", "type": "paragraph"})
+    before = len(fake.deleted)
+    push_longform(App(home), lf_id, client=client)
+    removed = fake.deleted[before:]
+    assert removed
+    assert all("user-block" not in path for path in removed)
+    uploads = [item for item in fake.uploads if item.get("filename") == "flow.png"]
+    assert len(uploads) <= 1
 
 
 def test_redraft_next_round_and_cover(home: Path):
