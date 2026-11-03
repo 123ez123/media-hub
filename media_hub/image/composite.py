@@ -14,6 +14,7 @@ ASPECTS = {
 }
 
 FONT_CANDIDATES = (
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
     "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
     "/System/Library/Fonts/PingFang.ttc",
@@ -106,7 +107,7 @@ def render_cover(
         draw.text((x + 4, y + 4), line, font=font, fill=(20, 16, 28))
         draw.text((x, y), line, font=font, fill=(255, 248, 231))
     footer_font = _load_font(resolved, 32)
-    footer = "占位封面 · 不是生成图"
+    footer = "占位封面，不是生成图"
     draw.text((48, height - 72), footer, font=footer_font, fill=(255, 248, 231))
     dest.parent.mkdir(parents=True, exist_ok=True)
     image.save(dest, format="PNG")

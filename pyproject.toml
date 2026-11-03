@@ -7,4 +7,5 @@ dependencies = ["Pillow>=10.4.0", "PyYAML>=6.0.2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-q"

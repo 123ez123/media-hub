@@ -19,7 +19,7 @@ def render_inbox(app: App, cards: list[dict]) -> None:
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
         "<title>媒体中台 · 待拍板</title>",
         "<style>",
-        "body{margin:0;background:#f6f1e8;color:#1d1a17;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans SC',sans-serif;font-size:18px;line-height:1.55;}",
+        "body{margin:0;background:#f6f1e8;color:#1d1a17;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC','Noto Sans SC','WenQuanYi Micro Hei',sans-serif;font-size:18px;line-height:1.55;}",
         "main{max-width:720px;margin:0 auto;padding:20px 16px 48px;}",
         "h1{font-size:28px;margin:0 0 8px;}",
         "h2{font-size:22px;margin:28px 0 12px;}",

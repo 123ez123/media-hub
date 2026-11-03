@@ -3,7 +3,7 @@
   "offline": true,
   "daily_post_count": 4,
   "budget_grant_cny": 20,
-  "font_path": "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+  "font_path": "",
   "image_backend": "mock",
   "cover_aspect": "16:9",
   "sources": {

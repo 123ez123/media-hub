@@ -41,19 +41,9 @@ flowchart TD
 
 ## 安装
 
-需要 Python 3.11 或更高。Mac 上：
+需要 Python 3.11 或更高。可以复制的完整命令在下一节「在 Mac 上跑」。
 
-```bash
-cd media-hub
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-python hub.py init
-pytest -q
-```
-
-封面要叠中文。仓库里的字体路径指向 Linux 的 Droid Sans Fallback。Mac 上如果这行不存在，程序会接着找苹方、黑体、冬青黑。也可以在 `config/settings.json` 里改 `font_path`，例如：
+封面中文标题会自动找字体：Noto Sans CJK、文泉驿、Droid Sans Fallback、苹方、黑体、冬青黑。`config/settings.json` 里的 `font_path` 留空就是自动找。要指定的话写成绝对路径，例如：
 
 ```text
 /System/Library/Fonts/PingFang.ttc
@@ -67,6 +57,34 @@ python -m media_hub.image.composite --title "今晚少排一版" --out /tmp/cove
 
 这是占位底图加标题，不是图像模型出的图。
 
+## 在 Mac 上跑
+
+下面每条都可以原样复制。先进入放着本仓库的上一级目录。没配模型密钥时，用仓库里的模拟工人 `tests/support.py` 把待领任务写回，不调用真实模型。
+
+```bash
+cd media-hub
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+python hub.py init
+pytest -q
+cp fixtures/inbox/sample.md inbox_drop/today.md
+python hub.py daily
+python hub.py jobs
+python - << 'PY'
+from pathlib import Path
+from tests.support import drain
+drain(Path("."))
+PY
+python hub.py daily --skip-ingest
+python hub.py cards
+python hub.py decide "$(python hub.py cards | awk 'NR==1{print $1}')" 1A
+python hub.py weekly
+```
+
+`decide` 那条会选今日待发里的第 1 条版本 A，并在终端打印 `https://x.com/intent/post?text=` 开头的链接。周报写在 `hub/reports/`。
+
 ## 每天怎么用
 
 1. 把简报或链接清单丢进 `inbox_drop/`。Markdown 用二级标题拆条，第一行是标题，正文里放链接。`.txt` 可以一行一个链接。
@@ -77,10 +95,9 @@ python hub.py daily
 python hub.py jobs
 ```
 
-3. 外部工人写回 `jobs/done/<job_id>.json` 之后：
+3. 没配密钥时，不要手填编号。按上一节「在 Mac 上跑」里的模拟工人把全部待领任务写回。单个工单已经写进 `jobs/done/` 时，`complete-job` 后面跟 `jobs` 打印的第一列编号，然后：
 
 ```bash
-python hub.py complete-job <job_id>
 python hub.py daily --skip-ingest
 ```
 
