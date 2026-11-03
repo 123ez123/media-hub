@@ -118,6 +118,23 @@ CREATE TABLE IF NOT EXISTS costs (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_costs_day ON costs(day);
+
+CREATE TABLE IF NOT EXISTS longforms (
+  id TEXT PRIMARY KEY,
+  event_id TEXT,
+  title TEXT NOT NULL,
+  url TEXT,
+  status TEXT NOT NULL,
+  platforms TEXT,
+  outline TEXT,
+  master TEXT,
+  pack_json TEXT,
+  platforms_json TEXT,
+  review_json TEXT,
+  notion_page_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 """
 
 JSON_EVENT = ("payload",)
@@ -131,6 +148,12 @@ def connect(app: App) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000")
+    # 老库没有长文表时补上。executescript 会先提交，所以只放在事务开始前。
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'longforms'"
+    ).fetchone()
+    if row is None:
+        conn.executescript(SCHEMA)
     return conn
 
 

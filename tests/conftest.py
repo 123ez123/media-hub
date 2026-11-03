@@ -17,6 +17,9 @@ def _block_network(monkeypatch):
     monkeypatch.delenv("REVIEWER_API_KEY", raising=False)
     monkeypatch.delenv("NOTION_TOKEN", raising=False)
     monkeypatch.delenv("NOTION_DATABASE_ID", raising=False)
+    monkeypatch.delenv("NOTION_LONGFORM_DATABASE_ID", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("RUNNINGHUB_API_KEY", raising=False)
 
     def boom(*args, **kwargs):
         target = args[0] if args else kwargs

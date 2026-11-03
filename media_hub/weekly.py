@@ -114,6 +114,19 @@ def build_weekly_report(app: App) -> Path:
             else:
                 lines.append("这周没有互动数据，先把帖发出去，再导回 CSV。")
             lines.append("")
+    from media_hub.longform import suggest_longforms
+
+    found = suggest_longforms(app)
+    lines.append("## 长文候选")
+    lines.append("")
+    if not found:
+        lines.append("本周没有够格的长文选题。高分条目才会出现在这里，不会自动开写。")
+    else:
+        lines.append("下面最多两条。确认后再运行 `python hub.py longform <链接>`。")
+        lines.append("")
+        for item in found:
+            lines.append(f"- {item['score']:.2f} {item['title']} {item['url']}")
+    lines.append("")
     target = app.home / "hub" / "reports" / f"weekly-{year}-W{week:02d}.md"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")

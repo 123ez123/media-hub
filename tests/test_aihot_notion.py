@@ -123,7 +123,7 @@ def test_aihot_etag_backoff_and_once_per_day(home: Path, monkeypatch):
     assert code == 0, err
     assert "新 0 条" in out
     assert sleeps == [0]
-    assert any(call["headers"].get("User-Agent") == "media-hub/0.3" for call in calls)
+    assert any(call["headers"].get("User-Agent") == "media-hub/0.4" for call in calls)
     assert any("If-None-Match" not in call["headers"] for call in calls)
     first_calls = len(calls)
     code, out, err = run(home, "ingest", "--source", "aihot")
@@ -251,7 +251,16 @@ def test_notion_push_is_idempotent_and_pull_decides(home: Path, monkeypatch):
     second = push_take_select(app)
     assert second["created"] == 0
     assert second["existing"] == 1
+    assert second["updated"] == 1
     assert len(fake.pages) == 1
+    content_updates = [
+        body
+        for _path, body in fake.updates
+        if "版本A" in (body.get("properties") or {})
+    ]
+    assert content_updates
+    assert "选择" not in content_updates[0]["properties"]
+    assert "状态" not in content_updates[0]["properties"]
     page["properties"]["选择"] = {"select": {"name": "发A"}}
     pulled = pull_choices(app)
     assert pulled["applied"] == [{"card_id": card["id"], "option": "1A"}]
@@ -259,7 +268,12 @@ def test_notion_push_is_idempotent_and_pull_decides(home: Path, monkeypatch):
     from tests.support import cards as load_cards
 
     assert load_cards(home)[0]["status"] == "decided"
-    assert fake.updates[0][1]["properties"]["状态"]["select"]["name"] == "已记录"
+    recorded = [
+        body
+        for _path, body in fake.updates
+        if ((body.get("properties") or {}).get("状态") or {}).get("select", {}).get("name") == "已记录"
+    ]
+    assert recorded
     code, out, err = run(home, "notion-schema")
     assert code == 0, err
     assert "标题" in out and "发A链接" in out and "2026-03-11" in out

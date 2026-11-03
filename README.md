@@ -171,7 +171,7 @@ CSV 表头：`post_id,likes,replies,reposts,impressions`。
 
 AIHOT 是卡兹克的 AI 热点站，匿名只读，不要 Key。字段以 [llms.txt](https://aihot.news/llms.txt) 和 [OpenAPI 2.0.0](https://aihot.news/openapi-v1.json) 为准。
 
-每天一轮，不是轮询：`GET /api/v1/hot-topics`（热点榜 Top 10，`rank` 越靠前越该加分）和 `GET /api/v1/items?mode=selected&window=24h`（最近精选）。请求带 `User-Agent: media-hub/0.2`、`Accept-Encoding: gzip`，并保存 ETag，下次带 `If-None-Match`。429 和 5xx 按 `Retry-After` 退避。两个接口都失败时才退回 `https://aihot.news/feed.xml`。不抓全文，也不把 `links.story` 当成接口去请求。
+每天一轮，不是轮询：`GET /api/v1/hot-topics`（热点榜 Top 10，`rank` 越靠前越该加分）和 `GET /api/v1/items?mode=selected&window=24h`（最近精选）。请求带 `User-Agent: media-hub/0.4`、`Accept-Encoding: gzip`，并保存 ETag，下次带 `If-None-Match`。429 和 5xx 按 `Retry-After` 退避。两个接口都失败时才退回 `https://aihot.news/feed.xml`。不抓全文，也不把 `links.story` 当成接口去请求。
 
 事件里只留标题、摘要、链接。`payload.attribution` 是「来源：AIHOT」，`url` 和 `payload.original_url` 是第三方原文。写帖必须带上这个原文链接，事实核查对不上就阻断。
 
@@ -219,7 +219,7 @@ python hub.py notion-schema
 | 来源 | url | 原始出处 |
 | 发A链接 | url | 版本 A 的 `https://x.com/intent/post?text=` 链接 |
 | 发B链接 | url | 版本 B 的 intent 链接 |
-| 选择 | select | 待定、发A、发B、跳过、以后别出这类 |
+| 选择 | select | 待定、发A、发B、跳过、以后别出这类、写长文 |
 | 状态 | select | 待选、已记录 |
 | 日期 | date | 当天日期 |
 
@@ -231,7 +231,9 @@ python hub.py notion-push
 python hub.py notion-pull
 ```
 
-`notion-push` 按「卡片ID + 序号」幂等，不重复建行。数据库里如果有「原文要点」，会写入抓到的要点；没有这一列就跳过。`notion-pull` 只读「选择」不是待定、且「状态」仍是待选的行，写成已有的 `1A` / `1B` / `skip1` / `never1`，再把状态改成已记录。这一张卡片上的每一行都选完后，本地卡片会自动变成已裁决，不用再跑 `finish`。还剩待定的行时，卡片保持打开。配了这两个环境变量之后，`daily` 会先 pull 再 push。发 A、发 B 链接只是给你在手机上点开自己发，系统不会替你发帖。
+`notion-push` 按「卡片ID + 序号」幂等。已经存在、而且「状态」还是待选、「选择」还是待定的行，会就地更新标题和文案，不会另起一行，也不会把你已经改过的选择盖掉。数据库里如果有「原文要点」，会写入抓到的要点；没有这一列就跳过。`notion-pull` 只读「选择」不是待定、且「状态」仍是待选的行，写成已有的 `1A` / `1B` / `skip1` / `never1`。选「写长文」会按这一行的来源链接开一篇长文，再把状态改成已记录。这一张卡片上的每一行都选完后，本地卡片会自动变成已裁决，不用再跑 `finish`。还剩待定的行时，卡片保持打开。配了这两个环境变量之后，`daily` 会先 pull 再 push。发 A、发 B 链接只是给你在手机上点开自己发，系统不会替你发帖。
+
+「选择」里要有「写长文」这一项。你在 Notion 里自己加，或者让 `notion-push` 去补：它读得到现有选项时，会用 data source 的 schema 更新补上；读不到选项列表时不会乱改，需要你手动加。
 
 ## 飞书
 
@@ -256,6 +258,65 @@ FEISHU_BOT_WEBHOOK=https://open.feishu.cn/open-apis/bot/v2/hook/...
 
 改流程就改 `skills/<名字>/SKILL.md` 或 `config/rules.json`，不要先改引擎。禁词和数字正则都在技能文首。
 
+## 写长文
+
+一条高分选题可以铺成一篇母稿，再拆成 X Articles、微信公众号、知乎、小红书。系统不发到任何平台。数字必须出现在资料包原文里，政治选题直接拒绝。
+
+母稿口吻按 AIGC 3D 动画电影负责人来写：口语，但要写流程和成本。不用「首先 / 其次 / 值得注意的是」。
+
+```bash
+python hub.py notion-schema --longform
+python hub.py longform --suggest
+python hub.py longform https://example.com/original-article
+python hub.py longform --approve 大纲通过 lf_替换成上一步打印的id
+python hub.py longform --approve 重写 lf_替换成上一步打印的id
+python hub.py notion-push
+python hub.py notion-pull
+python hub.py redraft 卡片id
+```
+
+`longform --suggest` 和周报会从高分条目里提 1 到 2 条，只列出，不开写。`longform <事件id或链接>` 才立项。发帖库的「选择」设成「写长文」时，`notion-pull` 会按来源链接立项。
+
+写稿通道和短帖一样，改 `config/settings.json`：
+
+- `writer.provider` 为 `external`（默认）：大纲和母稿各落一张 `jobs/pending`。写回 `jobs/done/<job_id>.json` 的 `output.outline` 或 `output.master`，再 `python hub.py complete-job <job_id>`。
+- `mock`：本地按资料包拼一版，方便离线看流程。
+- `deepseek`：要本机 `.env` 里的 `DEEPSEEK_API_KEY`。没密钥就停，不会打接口。
+
+人要先看大纲。状态是「待审大纲」时，在 Notion 长文库把「状态」改成「大纲通过」或「重写」，再 `notion-pull`。也可以用上面的 `--approve`。通过之后才写 2000 到 4000 字的母稿，并拆平台：
+
+| 平台 | 技能 | 成稿 |
+| --- | --- | --- |
+| X Articles | `skills/x_article` | 判断开头，16:9 |
+| 微信公众号 | `skills/wechat` | 约 3000 字、小标题、Markdown 和一份简单 HTML |
+| 知乎 | `skills/zhihu` | 先给结论，引用最密 |
+| 小红书 | `skills/xiaohongshu` | 6 到 9 张 1080×1440 竖卡、约 300 字配文和标签 |
+
+资料包会抓主原文（复用短帖那套文章缓存），再跟原文里的 2 到 4 个相关链接，优先 GitHub、论文和 PDF。`longform.search_provider` 默认 `none`，不搜网。审查看引用、数字是否在资料包里、以及各平台篇幅。`reviewer.provider` 为 `deepseek` 且有密钥时才多打一轮模型；没密钥不调用。
+
+图分两种。解释图由代码画：流程图、对照表、只用资料包数字的柱状图，以及小红书卡片。氛围图默认 `longform.image_provider` 为 `none`，只把提示词写进 `cover-prompt.txt`（日式 3D、真实光照和材质、粗体中文标题）。设成 `runninghub` 时读 `RUNNINGHUB_API_KEY`；没有密钥或没有注入传输函数就拒绝外呼。测试里只走这个拒绝路径和假的传输函数，不打 RunningHub。不把别人的图当成自己的图。截图如果出现，只能作为带出处的引用。
+
+长文 Notion 库和发帖库分开。`.env` 增加 `NOTION_LONGFORM_DATABASE_ID`。字段：
+
+| 属性名 | Notion 类型 | 说明 |
+| --- | --- | --- |
+| 标题 | title | 长文标题 |
+| 长文ID | rich_text | 本地 id，用来幂等 |
+| 状态 | select | 待审大纲、大纲通过、重写、写作中、待发、已发 |
+| 平台 | multi_select | x_article、wechat、zhihu、xiaohongshu |
+| 来源 | url | 主原文 |
+| 日期 | date | 立项日期 |
+
+一篇一页。页正文先是大纲，再按平台用折叠标题放下文稿。图片走 Notion 文件上传；上传失败就在段落里写本地路径 `hub/longform/<id>/`。`notion-push` / `notion-pull` 对同一篇是幂等的。把状态改成「已发」只记一笔，不会真的发出去。
+
+成稿在 `hub/longform/<长文ID>/`。某张待发卡片想整卡重写时：
+
+```bash
+python hub.py redraft 卡片id
+```
+
+它会按下一轮再排队写稿，并重画封面。下一轮已经排上的不会再排一次。
+
 ## 测试
 
 ```bash
@@ -266,8 +327,9 @@ pytest -q
 
 ## 已知限制
 
-- 未真实调用模型。密钥留空时只产生外部工人任务。
+- 未真实调用模型。密钥留空时只产生外部工人任务。长文审查的数字和篇幅在本地判定；`reviewer.provider` 为 deepseek 且有密钥时才追加一轮模型。
 - 未真实抓取线上源。默认 `offline: true`，读的是 fixture。`--live` 的代码在，测试里被 mock。
+- RunningHub 没有注入传输函数时拒绝外呼。测试不打这个接口。解释图和小红书卡片是代码画的。
 - 飞书只有单向摘要，回调按钮没做。
 - 未生成真实封面图。只有提示词，和 Pillow 画的占位图。
 - X 热点源只有 TODO 和 fixture，没有接搜索或时间线。

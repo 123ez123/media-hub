@@ -8,6 +8,12 @@
   "cover_aspect": "16:9",
   "writer": {"provider": "external"},
   "reviewer": {"provider": "external"},
+  "longform": {
+    "platforms": ["x_article", "wechat", "zhihu", "xiaohongshu"],
+    "weekly_suggest": 2,
+    "search_provider": "none",
+    "image_provider": "none"
+  },
   "sources": {
     "inbox_drop": {
       "path": "inbox_drop"

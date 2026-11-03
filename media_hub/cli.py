@@ -66,16 +66,28 @@ def main(argv: list[str] | None = None) -> int:
     metrics_cmd = sub.add_parser("import-metrics", help="从 CSV 导入帖子互动")
     metrics_cmd.add_argument("csv_path")
 
-    sub.add_parser("notion-schema", help="打印 Notion 数据库字段")
+    schema_cmd = sub.add_parser("notion-schema", help="打印 Notion 数据库字段")
+    schema_cmd.add_argument("--longform", action="store_true", help="打印长文库字段")
     sub.add_parser("notion-push", help="把今日待发写到 Notion")
     sub.add_parser("notion-pull", help="把 Notion 里的选择写回台账")
+
+    longform_cmd = sub.add_parser("longform", help="从一条选题写深度长文，不自动发布")
+    longform_cmd.add_argument("ref", nargs="?", default="", help="事件 id 或原文链接")
+    longform_cmd.add_argument("--suggest", action="store_true", help="列出本周 1 到 2 条长文候选")
+    longform_cmd.add_argument("--approve", default="", choices=["", "大纲通过", "重写"], help="审完大纲后继续")
+
+    redraft_cmd = sub.add_parser("redraft", help="把一张卡片再写一轮，并重画封面")
+    redraft_cmd.add_argument("card_id")
 
     try:
         args = parser.parse_args(argv)
         if args.cmd == "notion-schema":
-            from media_hub.notion_sync import print_schema
+            from media_hub.notion_sync import print_longform_schema, print_schema
 
-            print_schema()
+            if args.longform:
+                print_longform_schema()
+            else:
+                print_schema()
             return 0
         app = App(args.home)
         if args.cmd == "init":
@@ -98,6 +110,8 @@ def main(argv: list[str] | None = None) -> int:
             "import-metrics": cmd_metrics,
             "notion-push": cmd_notion_push,
             "notion-pull": cmd_notion_pull,
+            "longform": cmd_longform,
+            "redraft": cmd_redraft,
         }
         return handlers[args.cmd](app, args)
     except HubError as exc:
@@ -246,33 +260,94 @@ def cmd_weekly(app: App, args) -> int:
     del args
     path = build_weekly_report(app)
     print(f"周报已写好：{path}")
+    _print_longform_suggestions(app)
     return 0
+
+
+def cmd_longform(app: App, args) -> int:
+    from media_hub.longform import approve_outline, start_longform
+
+    if args.approve and not args.ref:
+        raise HubError("审大纲需要长文 id")
+    if args.suggest or not args.ref:
+        _print_longform_suggestions(app)
+        if not args.ref:
+            return 0
+    if args.approve:
+        result = approve_outline(app, args.ref, args.approve)
+    else:
+        result = start_longform(app, args.ref)
+    print(f"长文 {result['id']} 现在是 {result['status']}。")
+    print(f"目录：{app.home / 'hub' / 'longform' / result['id']}")
+    if result["status"] == "写作中":
+        print("大纲或母稿在等外部工人。写回 jobs/done 后运行 python hub.py complete-job <job_id>。")
+    elif result["status"] == "待审大纲":
+        print(f"看完大纲后运行 python hub.py longform --approve 大纲通过 {result['id']}")
+        print(f"要重写大纲：python hub.py longform --approve 重写 {result['id']}")
+    return 0
+
+
+def cmd_redraft(app: App, args) -> int:
+    from media_hub.engine import redraft_card
+
+    result = redraft_card(app, args.card_id)
+    print(f"已重画封面 {len(result['covers'])} 张，新开写稿 {result['queued']} 条，跳过 {result['skipped']} 条。")
+    for path in result["covers"]:
+        print(path)
+    return 0
+
+
+def _print_longform_suggestions(app: App) -> None:
+    from media_hub.longform import suggest_longforms
+
+    found = suggest_longforms(app)
+    if not found:
+        print("本周没有够格的长文选题。")
+        return
+    print("长文候选（不会自动开写，每周最多 2 条）：")
+    for item in found:
+        print(f"{item['score']:.2f}  {item['event_id']}  {item['title']}  {item['url']}")
 
 
 def cmd_notion_push(app: App, args) -> int:
     del args
+    from media_hub.longform_notion import push_all_longforms
     from media_hub.notion_sync import push_take_select
 
     result = push_take_select(app)
-    if not result["configured"]:
-        print("还没配 NOTION_TOKEN 或 NOTION_DATABASE_ID，没有写入。")
+    longform = push_all_longforms(app)
+    if not result["configured"] and not longform["configured"]:
+        print("还没配 NOTION_TOKEN 或 NOTION_DATABASE_ID，也没有 NOTION_LONGFORM_DATABASE_ID，没有写入。")
         return 0
-    print(f"Notion：新建 {result['created']} 行，已有 {result['existing']} 行。")
+    if result["configured"]:
+        print(f"Notion：新建 {result['created']} 行，已有 {result['existing']} 行。")
+    if longform["configured"]:
+        print(f"长文库：写入 {longform['pushed']} 篇。")
+    elif result["configured"]:
+        print("还没配 NOTION_LONGFORM_DATABASE_ID，长文没有写入 Notion。")
     return 0
 
 
 def cmd_notion_pull(app: App, args) -> int:
     del args
+    from media_hub.longform_notion import pull_longform
     from media_hub.notion_sync import pull_choices
 
     result = pull_choices(app)
-    if not result["configured"]:
-        print("还没配 NOTION_TOKEN 或 NOTION_DATABASE_ID，没有读取。")
+    longform = pull_longform(app)
+    if not result["configured"] and not longform["configured"]:
+        print("还没配 NOTION_TOKEN 或 NOTION_DATABASE_ID，也没有 NOTION_LONGFORM_DATABASE_ID，没有读取。")
         return 0
-    if not result["applied"]:
-        print("Notion 里没有新的选择。")
-        return 0
-    print("已写回：" + "，".join(item["option"] for item in result["applied"]))
+    if result["configured"]:
+        if result["applied"]:
+            print("已写回：" + "，".join(item["option"] for item in result["applied"]))
+        else:
+            print("发帖库里没有新的选择。")
+    if longform["configured"]:
+        if longform["applied"]:
+            print("长文状态已写回：" + "，".join(item["status"] for item in longform["applied"]))
+        else:
+            print("长文库里没有新的审稿决定。")
     return 0
 
 

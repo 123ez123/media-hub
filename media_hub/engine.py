@@ -14,6 +14,7 @@ from media_hub.costs import record_estimate, settle_actual, would_exceed
 from media_hub.db import (
     exists_task,
     external_dedupe_exists,
+    get_card,
     get_event,
     get_task,
     get_task_by_job,
@@ -522,6 +523,14 @@ def complete_job(app: App, job_id: str) -> dict:
     archive_job(app, job_id)
     if new_cards:
         publish(app, new_cards)
+    if final and final["status"] == "done" and final["skill"] in {"longform_outline", "longform_master"}:
+        from media_hub.longform import finish_saved_master, publish_notion
+
+        lf_id = (final.get("input_json") or {}).get("longform_id") or ""
+        if final["skill"] == "longform_master":
+            finish_saved_master(app, lf_id)
+        else:
+            publish_notion(app, lf_id)
     return {
         "job_id": job_id,
         "task_id": final["id"] if final else "",
@@ -534,7 +543,7 @@ def complete_job(app: App, job_id: str) -> dict:
 def _worker_error(output: dict) -> bool:
     if "error" not in output:
         return False
-    return not any(key in output for key in ("versions", "score", "issues", "prompts", "verdict"))
+    return not any(key in output for key in ("versions", "score", "issues", "prompts", "verdict", "outline", "master"))
 
 
 def _retry_or_fail(conn, app: App, task: dict, message: str) -> None:
@@ -678,6 +687,12 @@ def _apply_output(
     model_called: bool,
     model_name: str,
 ) -> list[dict]:
+    if task["skill"] in {"longform_outline", "longform_master"}:
+        from media_hub.longform import apply_worker_output
+
+        apply_worker_output(conn, app, task, output)
+        _done(conn, app, task, output)
+        return []
     skill = load_skill(app, task["skill"])
     event = get_event(conn, task["event_id"])
     if event is None:
@@ -1474,6 +1489,94 @@ def _emit_ready_without_cover(conn, app: App, draft: dict) -> None:
         issues=[],
         risk="封面提示词还没回来。这是人工放行。",
     )
+
+
+def redraft_card(app: App, card_id: str) -> dict:
+    """把卡片里的条目再开一轮写稿，并重画封面。已经排进下一轮的不再排。"""
+    from media_hub.image.composite import render_cover
+
+    covers: list[str] = []
+    queued = 0
+    skipped = 0
+    font = app.settings().get("font_path") or ""
+    with session(app) as conn:
+        card = get_card(conn, card_id)
+        if card is None:
+            raise HubError(f"没有这张卡片：{card_id}")
+        items = list((card.get("body") or {}).get("items") or [])
+        if not items:
+            bundle = ""
+            task = get_task(conn, card["task_id"]) if card.get("task_id") else None
+            if task:
+                bundle = task.get("bundle_id") or ""
+            items = [{"index": 1, "title": card["title"], "bundle_id": bundle}]
+        for item in items:
+            title = item.get("title") or card["title"]
+            index = int(item.get("index") or 1)
+            dest = app.home / "hub" / "covers" / f"{card_id}-{index}-redraft.png"
+            render_cover(title, dest, font_path=font, aspect="16:9")
+            covers.append(str(dest))
+            bundle = item.get("bundle_id") or ""
+            if not bundle:
+                skipped += 1
+                continue
+            events = list_events(conn, bundle_id=bundle)
+            if not events:
+                skipped += 1
+                continue
+            drafts = [event for event in events if event["type"] == "draft"]
+            parent = max(drafts, key=lambda event: int((event.get("payload") or {}).get("round") or 0)) if drafts else events[-1]
+            payload = parent.get("payload") or {}
+            current = int(payload.get("round") or 1)
+            next_round = current + 1
+            if exists_task(
+                conn,
+                skill="x_post_writer",
+                bundle_id=bundle,
+                round_=next_round,
+                exclude_status=("failed",),
+            ):
+                skipped += 1
+                continue
+            pending_revision = [
+                event
+                for event in events
+                if event["type"] == "revision_needed"
+                and int((event.get("payload") or {}).get("round") or 0) == next_round
+                and event["status"] in {"new", "routed", "held"}
+            ]
+            if pending_revision:
+                skipped += 1
+                continue
+            score = payload.get("score")
+            try:
+                score_value = float(score) if score is not None else 0.6
+            except (TypeError, ValueError):
+                score_value = 0.6
+            if score_value < 0.6:
+                score_value = 0.6
+            _emit(
+                conn,
+                app,
+                parent,
+                "revision_needed",
+                round=next_round,
+                score=score_value,
+                tags=payload.get("tags") or [],
+                topic_class=payload.get("topic_class") or "",
+                hook_type=payload.get("hook_type") or "",
+                writer_profile=payload.get("writer_profile") or "",
+                feedback=[{"severity": "important", "message": "重写这一条"}],
+                previous_versions=payload.get("versions") or [],
+                versions=[],
+                claims=payload.get("claims") or [],
+                human_note="重写这一条",
+                summary=parent.get("summary") or payload.get("summary") or "",
+            )
+            queued += 1
+    if queued:
+        run_once(app)
+    return {"card_id": card_id, "queued": queued, "skipped": skipped, "covers": covers}
 
 
 def _append_notices(app: App, notices: list[dict]) -> None:

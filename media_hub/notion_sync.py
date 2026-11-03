@@ -29,7 +29,7 @@ SCHEMA = (
     ("来源", "url", "原始出处链接"),
     ("发A链接", "url", "版本 A 的 x.com/intent/post 链接，手机点开自己发"),
     ("发B链接", "url", "版本 B 的 x.com/intent/post 链接，手机点开自己发"),
-    ("选择", "select", "待定 / 发A / 发B / 跳过 / 以后别出这类"),
+    ("选择", "select", "待定 / 发A / 发B / 跳过 / 以后别出这类 / 写长文"),
     ("状态", "select", "待选 / 已记录"),
     ("日期", "date", "卡片日期，YYYY-MM-DD"),
 )
@@ -39,17 +39,36 @@ CHOICE_TO_KIND = {
     "发B": "postB",
     "跳过": "skip",
     "以后别出这类": "never",
+    "写长文": "longform",
 }
+
+LONGFORM_SCHEMA = (
+    ("标题", "title", "长文标题"),
+    ("长文ID", "rich_text", "本地 longform id，用来幂等"),
+    ("状态", "select", "待审大纲 / 大纲通过 / 重写 / 写作中 / 待发 / 已发"),
+    ("平台", "multi_select", "x_article / wechat / zhihu / xiaohongshu"),
+    ("来源", "url", "主原文链接"),
+    ("日期", "date", "立项日期"),
+)
 
 
 def notion_configured() -> bool:
     return bool(os.environ.get("NOTION_TOKEN", "").strip() and os.environ.get("NOTION_DATABASE_ID", "").strip())
 
 
+def print_longform_schema() -> None:
+    print("Notion 长文库字段（属性名必须一致）")
+    print("环境变量 NOTION_LONGFORM_DATABASE_ID。Notion-Version：2026-03-11。")
+    for name, kind, note in LONGFORM_SCHEMA:
+        print(f"{name}\t{kind}\t{note}")
+    print("状态选项：待审大纲、大纲通过、重写、写作中、待发、已发。")
+    print("发帖库的「选择」若要触发长文，请加上选项「写长文」。notion-push 会在读得到现有选项时补上这一项。")
+
+
 def print_schema() -> None:
     print("Notion 数据库字段（属性名必须一致）")
     print("类型按 Notion 官方属性：title、rich_text、number、url、select、date。")
-    print("选择的选项：待定、发A、发B、跳过、以后别出这类。")
+    print("选择的选项：待定、发A、发B、跳过、以后别出这类、写长文。")
     print("状态的选项：待选、已记录。")
     print("Notion-Version：2026-03-11。父级用 data_source_id，先从数据库读出 data source。")
     for name, kind, note in SCHEMA:
@@ -163,16 +182,33 @@ def push_take_select(app: App, client: NotionClient | None = None) -> dict:
     if card is None:
         return {"configured": True, "created": 0, "existing": 0}
     existing = _index_rows(client.query({"filter": {"property": "日期", "date": {"equals": app.today()}}}))
+    ensure_choice_option(client, "写长文")
     created = 0
     kept = 0
+    updated = 0
+    names = client.property_names()
     for item in (card.get("body") or {}).get("items") or []:
         key = (card["id"], int(item["index"]))
         if key in existing:
-            kept += 1
+            row = existing[key]
+            if _select_name(row, "状态") in {"", "待选"} and _select_name(row, "选择") in {"", "待定"}:
+                props = _properties(app, card, item, names)
+                props.pop("选择", None)
+                props.pop("状态", None)
+                client.update_page(row["id"], props)
+                updated += 1
+            else:
+                kept += 1
             continue
-        client.create_page(_properties(app, card, item, client.property_names()))
+        client.create_page(_properties(app, card, item, names))
         created += 1
-    return {"configured": True, "created": created, "existing": kept, "card_id": card["id"]}
+    return {
+        "configured": True,
+        "created": created,
+        "existing": kept + updated,
+        "updated": updated,
+        "card_id": card["id"],
+    }
 
 
 def pull_choices(app: App, client: NotionClient | None = None) -> dict:
@@ -198,6 +234,16 @@ def pull_choices(app: App, client: NotionClient | None = None) -> dict:
         card_id = _rich(row, "卡片ID")
         index = _number(row, "序号")
         if not card_id or index is None:
+            continue
+        if kind == "longform":
+            source = (_prop(row, "来源") or {}).get("url") or ""
+            if not source:
+                continue
+            from media_hub.longform import start_longform
+
+            started = start_longform(app, source)
+            client.update_page(row["id"], {"状态": {"select": {"name": "已记录"}}})
+            applied.append({"card_id": card_id, "option": "longform", "longform_id": started["id"]})
             continue
         option = _option_for(kind, int(index))
         decide(app, card_id, option, note="来自 Notion")
@@ -275,6 +321,28 @@ def _properties(app: App, card: dict, item: dict, names: set[str] | None = None)
     if facts and names is not None and "原文要点" in names:
         props["原文要点"] = _rich_prop("\n".join(facts))
     return props
+
+
+def ensure_choice_option(client: NotionClient, name: str) -> bool:
+    """读得到「选择」的现有选项时，补上新选项。读不到就留给人在 Notion 里加。"""
+    try:
+        data = client._call("GET", f"/v1/data_sources/{client.data_source_id()}")
+    except HubError:
+        return False
+    prop = ((data.get("properties") or {}).get("选择") or {}).get("select") or {}
+    options = prop.get("options")
+    if not isinstance(options, list):
+        return False
+    if any((item or {}).get("name") == name for item in options):
+        return False
+    merged = [{"name": item.get("name")} for item in options if item.get("name")]
+    merged.append({"name": name})
+    client._call(
+        "PATCH",
+        f"/v1/data_sources/{client.data_source_id()}",
+        {"properties": {"选择": {"select": {"options": merged}}}},
+    )
+    return True
 
 
 def _rich_prop(text: str) -> dict:
